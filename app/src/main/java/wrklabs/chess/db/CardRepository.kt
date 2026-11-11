@@ -145,6 +145,18 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
         db.insertWithOnConflict("card", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /** The note written on a card or puzzle, or empty. */
+    suspend fun note(id: String): String = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.query("note", arrayOf("text"), "id = ?", arrayOf(id), null, null, null).use { if (it.moveToNext()) it.getString(0) else "" }
+    }
+
+    /** Keeps [text] as the note on [id]; a blank note is removed. */
+    suspend fun setNote(id: String, text: String, now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        if (text.isBlank()) db.delete("note", "id = ?", arrayOf(id))
+        else db.insertWithOnConflict("note", null, ContentValues().apply { put("id", id); put("text", text); put("updated", now) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
     suspend fun getSummary(now: Long = System.currentTimeMillis()): CardSummary = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
         // Every mistake of the user's own that can be practised, the ones due now (new ones count), and the ones learned.

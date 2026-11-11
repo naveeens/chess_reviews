@@ -17,21 +17,25 @@ data class LessonEntry(val file: String, val index: Int, val chapter: LessonChap
     val title: String get() = chapter.title
     val side: PieceColor get() = if (chapter.headers["Learn"]?.startsWith("b", ignoreCase = true) == true) PieceColor.BLACK else PieceColor.WHITE
     val eco: String? get() = chapter.headers["ECO"]
+    val custom: Boolean get() = CustomLessons.isCustom(file)
     val moves: Int get() = chapter.tree.nodes.size - 1
     val lines: Int get() = chapter.tree.nodes.values.count { it.children.isEmpty() && it.id != "root" }
 }
 
-/** The lessons that ship in assets/lessons, read once. A file that cannot be read is skipped and logged, not fatal. */
+/** The lessons that ship in assets/lessons and the ones the user made, read once. A file that cannot be read is skipped and logged, not fatal. */
 object LessonLibrary {
     @Volatile private var cache: List<LessonEntry>? = null
 
+    /** Forget what was read, so the next [load] sees a lesson that was added or removed. */
+    fun invalidate() { cache = null }
+
     suspend fun load(context: Context): List<LessonEntry> = cache ?: withContext(Dispatchers.IO) {
         val assets = context.applicationContext.assets
-        assets.list("lessons").orEmpty().filter { it.endsWith(".pgn") }.sorted().flatMap { name ->
-            runCatching {
-                val text = assets.open("lessons/$name").bufferedReader().use { it.readText() }
-                LessonPgn.parseAll(text).mapIndexed { i, c -> LessonEntry(name, i, c) }
-            }.getOrElse { android.util.Log.e("LessonLibrary", "Could not read $name", it); emptyList() }
+        val shipped = assets.list("lessons").orEmpty().filter { it.endsWith(".pgn") }.sorted().map { name -> name to { assets.open("lessons/$name").bufferedReader().use { it.readText() } } }
+        val own = CustomLessons.read(context).map { (name, text) -> name to { text } }
+        (shipped + own).flatMap { (name, text) ->
+            runCatching { LessonPgn.parseAll(text()).mapIndexed { i, c -> LessonEntry(name, i, c) } }
+                .getOrElse { android.util.Log.e("LessonLibrary", "Could not read $name", it); emptyList() }
         }.also { cache = it }
     }
 }

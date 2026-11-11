@@ -21,3 +21,4 @@ key.properties
 .kotlin/
 # Stockfish builds: each is about 100 MB, over GitHub's file limit.
 app/src/main/jniLibs/
+/dist/

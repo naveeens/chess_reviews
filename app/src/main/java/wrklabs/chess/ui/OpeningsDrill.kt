@@ -8,7 +8,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import wrklabs.chess.training.CustomLessons
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -53,7 +57,8 @@ class LessonChrome {
 @Composable
 fun ColumnScope.OpeningsSection(settings: AppSettings, chrome: LessonChrome? = null) {
     val context = LocalContext.current
-    val lessons by produceState<List<LessonEntry>?>(null) { value = LessonLibrary.load(context) }
+    var reload by remember { mutableIntStateOf(0) }
+    val lessons by produceState<List<LessonEntry>?>(null, reload) { value = LessonLibrary.load(context) }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var reviewing by rememberSaveable { mutableStateOf(false) }
     val entry = lessons?.firstOrNull { it.key == open }
@@ -67,13 +72,27 @@ fun ColumnScope.OpeningsSection(settings: AppSettings, chrome: LessonChrome? = n
         lessons == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Palette.colors.brand) }
         reviewing -> LineReview(lessons.orEmpty(), due.orEmpty(), settings) { reviewing = false }
         entry != null -> LessonViewer(entry, settings, chrome)
-        else -> LessonList(lessons.orEmpty(), due.orEmpty().count { parseLineCardId(it.id) != null }, { open = it.key }, { reviewing = true })
+        else -> LessonList(lessons.orEmpty(), due.orEmpty().count { parseLineCardId(it.id) != null }, { open = it.key }, { reviewing = true }, { reload++ })
     }
 }
 
 @Composable
-private fun LessonList(lessons: List<LessonEntry>, dueCount: Int, onOpen: (LessonEntry) -> Unit, onReview: () -> Unit) {
+private fun LessonList(lessons: List<LessonEntry>, dueCount: Int, onOpen: (LessonEntry) -> Unit, onReview: () -> Unit, onChanged: () -> Unit) {
     val c = Palette.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var adding by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<LessonEntry?>(null) }
+    if (adding) LessonDialog("", PieceColor.WHITE, { adding = false }, onChanged)
+    removing?.let { l ->
+        AlertDialog(
+            onDismissRequest = { removing = null }, containerColor = c.cardHigh,
+            title = { Text("Delete this lesson?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("\"${l.title}\" will be removed from this phone.", color = c.muted) },
+            confirmButton = { TextButton({ scope.launch { CustomLessons.delete(context, l.file); removing = null; onChanged() } }) { Text("Delete", color = c.danger) } },
+            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } },
+        )
+    }
     if (lessons.isEmpty()) {
         Box(Modifier.padding(14.dp)) { EmptyState("No lessons yet", "Opening lessons will appear here.") }
         return
@@ -88,14 +107,20 @@ private fun LessonList(lessons: List<LessonEntry>, dueCount: Int, onOpen: (Lesso
                 Text("$dueCount due", style = MaterialTheme.typography.titleSmall, color = c.brandCardText, fontWeight = FontWeight.Bold)
             }
         }
+        RButton("Add your own lesson", { adding = true }, Modifier.fillMaxWidth(), style = ButtonStyle.Tonal, compact = true)
         lessons.forEach { l ->
             RCard(Modifier.fillMaxWidth(), onClick = { onOpen(l) }) {
-                Text(l.title, style = MaterialTheme.typography.titleMedium, color = c.text)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    listOfNotNull(if (l.side == PieceColor.WHITE) "You play White" else "You play Black", l.eco, "${l.moves} moves", "${l.lines} lines").joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = c.muted,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(l.title, style = MaterialTheme.typography.titleMedium, color = c.text)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            listOfNotNull(if (l.custom) "Yours" else null, if (l.side == PieceColor.WHITE) "You play White" else "You play Black", l.eco, "${l.moves} moves", "${l.lines} lines").joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = c.muted,
+                        )
+                    }
+                    if (l.custom) IconTap(Icons.Default.Delete, "Delete lesson", { removing = l }, size = 40)
+                }
             }
         }
     }
@@ -452,4 +477,44 @@ private fun ColumnScope.LineReview(lessons: List<LessonEntry>, due: List<DueLine
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+/**
+ * Makes a lesson from PGN: pasted, picked from a file, or handed in ([initial], as from the analysis board).
+ * Variations, comments and arrows in the PGN become the lesson's lines and notes.
+ */
+@Composable
+fun LessonDialog(initial: String, side: PieceColor, onDismiss: () -> Unit, onSaved: () -> Unit) {
+    val c = Palette.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf(initial) }
+    var title by remember { mutableStateOf("") }
+    var plays by remember { mutableStateOf(side) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            ?.let { text = it; error = null } ?: run { error = "That file could not be read." }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = c.cardHigh,
+        title = { Text("New lesson", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name (optional)") })
+                Segmented(listOf(PieceColor.WHITE to "I play White", PieceColor.BLACK to "I play Black"), plays, { plays = it }, Modifier.fillMaxWidth())
+                androidx.compose.material3.OutlinedTextField(text, { text = it; error = null }, Modifier.fillMaxWidth().height(160.dp), isError = error != null, label = { Text("PGN, with variations") }, placeholder = { Text("1. d4 d5 2. c4 …") })
+                error?.let { Text(it, color = c.danger, style = MaterialTheme.typography.bodySmall) }
+                TextButton({ picker.launch("*/*") }) { Text("Choose a PGN file…") }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                busy = true
+                scope.launch { val e = CustomLessons.save(context, text, title, plays); busy = false; if (e == null) { onSaved(); onDismiss() } else error = e }
+            }, enabled = text.isNotBlank() && !busy) { Text("Save") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
 }

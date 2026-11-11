@@ -18,12 +18,19 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,7 +41,7 @@ import wrklabs.chess.ui.theme.Display
 import wrklabs.chess.ui.theme.Palette
 
 @Composable
-fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSettings, onOpenGames: () -> Unit, onDrillOpen: (Boolean) -> Unit = {}, onOpenAnalysis: () -> Unit = {}, onOpenEditor: () -> Unit = {}, onReviewGame: (wrklabs.chess.importer.ImportedGame, String) -> Unit = { _, _ -> }) {
+fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSettings, onOpenGames: () -> Unit, onDrillOpen: (Boolean) -> Unit = {}, onOpenAnalysis: () -> Unit = {}, onOpenEditor: () -> Unit = {}, onOpenPicture: () -> Unit = {}, onReviewGame: (wrklabs.chess.importer.ImportedGame, String) -> Unit = { _, _ -> }) {
     val state by vm.trainState.collectAsState()
     val summary by vm.summary.collectAsState()
     val c = Palette.colors
@@ -54,17 +61,17 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
     Column(Modifier.fillMaxSize()) {
         val open = drill
         if (open == null) {
-            TrainHub(summary.due + puzzleSummary.due + lineDue, summary, puzzleSummary, lineDue, onOpen = { drill = it }, onAnalysis = onOpenAnalysis, onEditor = onOpenEditor, onReload = { vm.loadSession(); puzzles.loadSession() })
+            TrainHub(summary.due + puzzleSummary.due + lineDue, summary, puzzleSummary, lineDue, onOpen = { drill = it }, onAnalysis = onOpenAnalysis, onEditor = onOpenEditor, onPicture = onOpenPicture, onReload = { vm.loadSession(); puzzles.loadSession() })
             return@Column
         }
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Play draws its own header: none in a game, where the board needs the room.
+        if (open != Drill.Play) Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTap(Icons.AutoMirrored.Filled.ArrowBack, "Back to Train", { drill = null }, size = 44)
             Column(Modifier.weight(1f).padding(start = 4.dp)) {
                 Text(open.title, style = MaterialTheme.typography.headlineSmall, color = c.text, maxLines = 1)
                 Text(
                     if (open == Drill.Puzzles) "${puzzleSummary.due} due · ${puzzleSummary.total} puzzles · ${puzzleSummary.learned} learned"
                     else if (open == Drill.Openings) "Lessons with variations"
-                    else if (open == Drill.Play) "Against Maia, a bot that moves like a person"
                     else if (open == Drill.Squares) "Timed sets of ten"
                     else if (open == Drill.Vision) "Attacked, hanging, recall"
                     else if (open == Drill.Notation) "Lines from real puzzles"
@@ -79,7 +86,7 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
         }
         if (open == Drill.Puzzles) { PuzzleSection(puzzles, settings); return@Column }
         if (open == Drill.Openings) { OpeningsSection(settings, lessons); return@Column }
-        if (open == Drill.Play) { PlaySection(settings, onReview = onReviewGame); return@Column }
+        if (open == Drill.Play) { PlaySection(settings, onBack = { drill = null }, onReview = onReviewGame); return@Column }
         if (open == Drill.Squares) { SquareSection(settings); return@Column }
         if (open == Drill.Vision) { VisionSection(settings); return@Column }
         if (open == Drill.Notation) { NotationSection(settings); return@Column }
@@ -103,7 +110,7 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                 }
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 val arrows = remember(q.status, q.bestShown, q.whyStarted, card.bestUci) {
-                    if (((q.status == CardAnswerStatus.Wrong && !q.whyStarted) || (q.status == CardAnswerStatus.Better && q.bestShown)) && card.bestUci.length >= 4) {
+                    if (!q.playOn && ((q.status == CardAnswerStatus.Wrong && !q.whyStarted) || (q.status == CardAnswerStatus.Better && q.bestShown)) && card.bestUci.length >= 4) {
                         listOf(EngineArrow(Square.fromName(card.bestUci.substring(0, 2)), Square.fromName(card.bestUci.substring(2, 4)), c.win))
                     } else emptyList()
                 }
@@ -119,14 +126,21 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                     showLegalMoves = settings.showLegalMoves,
                     lastMove = q.lastMove,
                     // What the answer was: its class on the square it went to, until the line of "Show why" moves the pieces.
-                    badge = q.grade?.takeIf { q.status in setOf(CardAnswerStatus.Correct, CardAnswerStatus.Better, CardAnswerStatus.Wrong) && !q.whyStarted }?.let { cls -> q.userPlayedMove?.let { it.to to cls } },
+                    badge = q.grade?.takeIf { !q.playOn && q.status in setOf(CardAnswerStatus.Correct, CardAnswerStatus.Better, CardAnswerStatus.Wrong) && !q.whyStarted }?.let { cls -> q.userPlayedMove?.let { it.to to cls } },
                     highlightLastMove = q.lastMove != null,
                     onSquareClick = vm::onSquareClick,
                     onMove = vm::onMove,
                 )
                 q.promotion?.let { PromotionPicker(q.board.turn, vm::choosePromotion, vm::cancelPromotion) }
+                if (q.playOn) EvalStrip(q.playScore, ChessBoardTurn.of(card.fen))
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    when (q.status) {
+                    if (q.playOn) {
+                        Text(
+                            if (q.replying) "…" else "Playing on. The engine answers with its best move, and none of this is scored.",
+                            style = MaterialTheme.typography.titleMedium, color = c.text,
+                        )
+                        q.verdict?.let { VerdictLine(it, vm::toggleVerdict) }
+                    } else when (q.status) {
                         CardAnswerStatus.Unanswered -> Text("Play your move on the board.", style = MaterialTheme.typography.titleMedium, color = c.text)
                         CardAnswerStatus.Checking -> Text("Checking your move…", style = MaterialTheme.typography.bodyMedium, color = c.muted)
                         CardAnswerStatus.Better -> RCard(color = c.brandCard) {
@@ -158,18 +172,26 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                             onPlayed = vm::showWhy,
                         )
                     }
+                    if (q.status == CardAnswerStatus.Correct || q.status == CardAnswerStatus.Wrong) NoteBox(card.id)
                 }
                 }
                 // What to do next, pinned at the bottom: Next is always the big one.
-                when (q.status) {
+                if (q.playOn) ActionBar {
+                    RButton("Undo", vm::undoPlayOn, Modifier.weight(1f), style = ButtonStyle.Tonal, enabled = !q.replying && q.trail.size >= 2)
+                    RButton("Back to the card", vm::endPlayOn, Modifier.weight(1.4f))
+                } else when (q.status) {
                     CardAnswerStatus.Better -> ActionBar {
                         RButton("Retry", vm::retryCurrentCard, Modifier.weight(1f), style = ButtonStyle.Tonal)
                         if (!q.bestShown) RButton("Show best", vm::showBest, Modifier.weight(1f), style = ButtonStyle.Tonal)
                         RButton("Next", vm::nextCard, Modifier.weight(1f))
                     }
-                    CardAnswerStatus.Correct -> ActionBar { RButton("Next", vm::nextCard, Modifier.fillMaxWidth(), icon = Icons.AutoMirrored.Filled.ArrowForward) }
+                    CardAnswerStatus.Correct -> ActionBar {
+                        RButton("Play on", vm::playOn, Modifier.weight(1f), style = ButtonStyle.Tonal)
+                        RButton("Next", vm::nextCard, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.ArrowForward)
+                    }
                     CardAnswerStatus.Wrong -> ActionBar {
                         RButton("Retry", vm::retryCurrentCard, Modifier.weight(1f), style = ButtonStyle.Tonal)
+                        RButton("Play on", vm::playOn, Modifier.weight(1f), style = ButtonStyle.Tonal)
                         RButton("Next", vm::nextCard, Modifier.weight(1f))
                     }
                     else -> Unit
@@ -262,6 +284,7 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
                         onPlayed = vm::showWhy,
                     )
                 }
+                if (q.status != PuzzleStatus.Playing) NoteBox(wrklabs.chess.db.PuzzleRepository.cardId(puzzle.id))
             }
             }
             when (q.status) {
@@ -289,7 +312,7 @@ enum class Drill(val title: String, val blurb: String) {
 
 /** Train's front page: one card per kind of training, with what is due in each. */
 @Composable
-private fun TrainHub(due: Int, mistakes: wrklabs.chess.db.CardSummary, puzzles: wrklabs.chess.db.PuzzleSummary, openingsDue: Int, onOpen: (Drill) -> Unit, onAnalysis: () -> Unit, onEditor: () -> Unit, onReload: () -> Unit) {
+private fun TrainHub(due: Int, mistakes: wrklabs.chess.db.CardSummary, puzzles: wrklabs.chess.db.PuzzleSummary, openingsDue: Int, onOpen: (Drill) -> Unit, onAnalysis: () -> Unit, onEditor: () -> Unit, onPicture: () -> Unit, onReload: () -> Unit) {
     val c = Palette.colors
     PageHeader(
         "Train",
@@ -326,6 +349,7 @@ private fun TrainHub(due: Int, mistakes: wrklabs.chess.db.CardSummary, puzzles: 
         for ((title, blurb, open) in listOf(
             Triple("Analysis board", "Move the pieces freely and see what the engine thinks, or load a game or a position.", onAnalysis),
             Triple("Board editor", "Set up any position piece by piece, then analyse it or play it against Maia.", onEditor),
+            Triple("Load board from image", "Read a position from a screenshot, a photo or a book diagram, then check it in the editor.", onPicture),
         )) {
             RCard(Modifier.fillMaxWidth(), onClick = open) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = c.text)
@@ -333,5 +357,68 @@ private fun TrainHub(due: Int, mistakes: wrklabs.chess.db.CardSummary, puzzles: 
                 Text(blurb, style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
         }
+    }
+}
+
+/** A box for your own note on a card: what you learned from it. It is saved as you type and comes back with the card. */
+@OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+@Composable
+internal fun NoteBox(id: String, modifier: Modifier = Modifier) {
+    var text by remember(id) { mutableStateOf<String?>(null) }
+    var saved by remember(id) { mutableStateOf("") }
+    LaunchedEffect(id) { val n = wrklabs.chess.Graph.cards.note(id); saved = n; text = n }
+    val shown = text ?: return
+    LaunchedEffect(shown) {
+        if (shown == saved) return@LaunchedEffect
+        kotlinx.coroutines.delay(400)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { wrklabs.chess.Graph.cards.setNote(id, shown) }
+        saved = shown
+    }
+    // Leaving the card inside the delay must not lose what was typed.
+    val latest by rememberUpdatedState(shown)
+    val latestSaved by rememberUpdatedState(saved)
+    DisposableEffect(id) { onDispose { if (latest != latestSaved) kotlinx.coroutines.GlobalScope.launch { wrklabs.chess.Graph.cards.setNote(id, latest) } } }
+    OutlinedTextField(
+        value = shown, onValueChange = { text = it },
+        label = { Text("Your note") }, placeholder = { Text("What did you learn from this?") },
+        modifier = modifier.fillMaxWidth().testTag("note"),
+    )
+}
+
+/** What the engine made of your last move while playing on: one line, and the full move card when tapped. */
+@Composable
+private fun VerdictLine(v: PlayVerdict, onToggle: () -> Unit) {
+    val c = Palette.colors
+    val grade = v.grade
+    if (grade == null) {
+        Text("Checking your move…", style = MaterialTheme.typography.bodySmall, color = c.muted)
+        return
+    }
+    val lost = (v.loss * 100).toInt()
+    val best = v.bestSan?.takeIf { v.bestUci != v.move.uci && lost >= 1 }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onToggle).padding(vertical = 4.dp).testTag("verdict"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ClassBadge(grade, 24.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                buildString {
+                    append(v.move.san).append(" · ").append(grade.label)
+                    if (lost >= 1) append(" · −").append(lost).append("%")
+                    if (best != null) append(". Best was ").append(best)
+                },
+                style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 2, modifier = Modifier.weight(1f),
+            )
+            Icon(if (v.open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (v.open) "Hide details" else "Show details", tint = c.muted)
+        }
+        if (v.open) MoveCardView(
+            atStart = false, san = v.move.san, cls = grade, lostPercent = lost.takeIf { it >= 1 }, note = null,
+            best = LineChoice("Best", evalLabel(v.bestScore), v.bestLine),
+            bestPending = v.bestLine == null,
+            played = if (lost >= 1) LineChoice("Played", "", v.playedLine) else null,
+            onBest = null, onPlayed = {},
+        )
     }
 }

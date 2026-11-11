@@ -8,7 +8,7 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
 
     companion object {
         const val DATABASE_NAME = "chess_reviews.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
 
         @Volatile
         private var instance: AppDatabaseHelper? = null
@@ -115,6 +115,7 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
 
             db.execSQL("CREATE INDEX idx_card_due ON card (due)")
             createPuzzleTable(db)
+            createNoteTable(db)
 
             db.setTransactionSuccessful()
         } finally {
@@ -130,6 +131,12 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
             } catch (_: Exception) {}
         }
         if (oldVersion < 3) createPuzzleTable(db)
+        if (oldVersion < 4) createNoteTable(db)
+    }
+
+    /** Version 4: your own notes on mistake cards and puzzles, kept apart from the cards so a result never wipes one. */
+    private fun createNoteTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY, text TEXT NOT NULL, updated INTEGER NOT NULL)")
     }
 
     /** Version 3: the puzzle set, loaded from the bundled file on first use. */

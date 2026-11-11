@@ -23,7 +23,7 @@ android {
         applicationId = "wrklabs.chess"
         minSdk = 28
         targetSdk = 37
-        versionCode = 4
+        versionCode = 5
         versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -73,6 +73,17 @@ android {
         }
     }
 }
+
+// The file is named for what is in it, so builds for the phone and for the emulator sit side by side:
+// chess-reviews-1.4-arm64-v8a-release.apk, chess-reviews-1.4-x86_64-release.apk (and the .aab the same way).
+base.archivesName.set("chess-reviews-${android.defaultConfig.versionName}-${(findProperty("abi") as String?) ?: "arm64-v8a"}")
+
+// Each release build is also copied to dist/, which Gradle does not clear, so the phone and emulator builds stay side by side.
+val keepReleaseApk by tasks.registering(Copy::class) {
+    from(layout.buildDirectory.dir("outputs/apk/release")) { include("*.apk") }
+    into(rootProject.layout.projectDirectory.dir("dist"))
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(keepReleaseApk) }
 
 dependencies {
     // Something in the tree pulls in fragment 1.1.0, which Play flags as outdated.

@@ -33,13 +33,13 @@ class PlayScreenTest {
         runBlocking { Graph.play.clearAll() }
         PlayLaunch.request.value = null
         reviewed = null
-        Graph.settings.update { copy(blunderCheck = false) }
+        Graph.settings.update { copy(playEvalBar = false) }
     }
 
-    @After fun restore() { Graph.settings.update { copy(blunderCheck = false) } }
+    @After fun restore() { Graph.settings.update { copy(playEvalBar = false) } }
 
     private fun show() {
-        val settings = AppSettings()
+        val settings = AppSettings(playEvalBar = Graph.settings.value.playEvalBar)
         rule.setContent { ChessTheme(settings.accent) { Column { PlaySection(settings) { g, me -> reviewed = g to me } } } }
     }
 
@@ -69,7 +69,7 @@ class PlayScreenTest {
         rule.onNodeWithText("Start").performClick()
         rule.onNodeWithTag("board").assertExists()
         move(4, 2, 4, 4)                                                  // e4
-        rule.waitUntil(15_000) { rule.onAllNodesWithText("Maia played", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        waitForMyTurn()                                                   // Maia has replied
         val moves = resignAndReview()
         assertEquals("e4", moves.first()); assertEquals(2, moves.size)
         val (game, me) = reviewed!!
@@ -92,10 +92,23 @@ class PlayScreenTest {
         rule.onNodeWithText("Start").performClick()
         move(4, 2, 4, 4); waitForMyTurn()                                 // e4, a reply
         rule.onNodeWithContentDescription("Undo").performClick()
-        rule.onNodeWithText("Your move.").assertExists()                  // no "Maia played" any more: back at the start
+        rule.onNodeWithText("Your move").assertExists()                   // back at the start, my turn
         move(3, 2, 3, 4); waitForMyTurn()                                 // d4 instead
         val moves = resignAndReview()
         assertEquals("d4", moves.first()); assertEquals(2, moves.size)
+    }
+
+    @Test fun redoPutsBackWhatUndoTookAndANewMoveForgetsIt() {
+        show()
+        rule.onNodeWithText("Start").performClick()
+        move(4, 2, 4, 4); waitForMyTurn()                                 // e4, a reply
+        rule.onNodeWithContentDescription("Redo").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Undo").performClick()
+        rule.onNodeWithContentDescription("Redo").assertIsEnabled()
+        rule.onNodeWithContentDescription("Redo").performClick()
+        waitForMyTurn()
+        val moves = resignAndReview()
+        assertEquals("e4", moves.first()); assertEquals(2, moves.size)    // e4 and the same reply
     }
 
     @Test fun aHintShowsWhatPlayersOfMyRatingPlay() {
@@ -175,27 +188,15 @@ class PlayScreenTest {
         rule.onNodeWithText("Start").performClick()
     }
 
-    @Test fun aBlunderIsHeldBackUntilYouSayToPlayIt() {
-        Graph.settings.update { copy(blunderCheck = true) }
+    @Test fun theEvaluationBarIsNotThereUnlessAskedFor() {
         startFromQueenPosition()
-        move(3, 1, 3, 5)                                                   // Qd5??, taken by the pawn
-        rule.waitUntil(30_000) { rule.onAllNodesWithText("This looks like a blunder").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("Choose another").performClick()
-        rule.onNodeWithText("This looks like a blunder").assertDoesNotExist()
-        rule.onNodeWithText("Your move", substring = true).assertExists()   // nothing was played
-        move(3, 1, 3, 5)
-        rule.waitUntil(30_000) { rule.onAllNodesWithText("Play it anyway").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("Play it anyway").performClick()
-        rule.waitUntil(20_000) { rule.onAllNodesWithText("This looks like a blunder").fetchSemanticsNodes().isEmpty() }
-        rule.onNodeWithText("This looks like a blunder").assertDoesNotExist()
+        rule.onNodeWithTag("evalStrip").assertDoesNotExist()
     }
 
-    @Test fun aSoundMoveIsNotStopped() {
-        Graph.settings.update { copy(blunderCheck = true) }
+    @Test fun theEvaluationBarShowsWhenAskedFor() {
+        Graph.settings.update { copy(playEvalBar = true) }
         startFromQueenPosition()
-        move(3, 1, 3, 2)                                                   // Qd2, safe
-        rule.waitUntil(30_000) { rule.onAllNodesWithText("thinking", substring = true).fetchSemanticsNodes().isNotEmpty() || rule.onAllNodesWithText("played", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("This looks like a blunder").assertDoesNotExist()
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("evalStrip").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun theHintCanShowTheEnginesBestMove() {

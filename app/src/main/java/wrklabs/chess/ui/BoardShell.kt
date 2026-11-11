@@ -59,6 +59,8 @@ fun StepButtons(onPrevious: () -> Unit, onNext: () -> Unit, onFirst: () -> Unit,
 class Seat(
     val name: String, val rating: Int?, val color: PieceColor,
     val accuracy: Double? = null, val score: String? = null, val material: Int? = null,
+    /** A small pill at the end of the bar: whose move it is, or that the bot is thinking. `alert` is a red one, such as "Check". */
+    val badge: String? = null, val badgeOn: Boolean = false, val alert: String? = null,
 )
 
 /** The evaluation bar under the board: the engine's score, seen from the side at the bottom. */
@@ -67,8 +69,8 @@ class EvalBar(val score: Score?, val orientation: PieceColor)
 /** The board with a player's bar above and below it, and the evaluation bar between the board and the player at the foot. */
 @Composable
 fun BoardWithSeats(top: Seat, bottom: Seat, eval: EvalBar? = null, board: @Composable () -> Unit) {
-    PlayerBar(top.name, top.rating, top.color, top.accuracy, score = top.score, material = top.material)
+    PlayerBar(top.name, top.rating, top.color, top.accuracy, score = top.score, material = top.material, badge = top.badge, badgeOn = top.badgeOn, alert = top.alert)
     board()
     if (eval != null) EvalStrip(eval.score, eval.orientation)
-    PlayerBar(bottom.name, bottom.rating, bottom.color, bottom.accuracy, score = bottom.score, material = bottom.material)
+    PlayerBar(bottom.name, bottom.rating, bottom.color, bottom.accuracy, score = bottom.score, material = bottom.material, badge = bottom.badge, badgeOn = bottom.badgeOn, alert = bottom.alert)
 }

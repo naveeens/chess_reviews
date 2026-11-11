@@ -25,6 +25,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import wrklabs.chess.engine.PieceColor
+import wrklabs.chess.engine.Score
+import wrklabs.chess.Graph
 import wrklabs.chess.importer.ImportedGame
 import wrklabs.chess.model.ChessBoard
 import wrklabs.chess.play.PlayLaunch
@@ -34,7 +36,9 @@ import wrklabs.chess.ui.PlayViewModel.Companion.BOT
 import wrklabs.chess.ui.PlayViewModel.Companion.ME
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Lightbulb
@@ -44,12 +48,18 @@ import kotlin.math.roundToInt
 
 /** A game against Maia, which plays the way people of the chosen rating play. A finished game is saved to Games and can be reviewed. */
 @Composable
-fun ColumnScope.PlaySection(settings: AppSettings, vm: PlayViewModel = viewModel(), onReview: (ImportedGame, String) -> Unit) {
+fun ColumnScope.PlaySection(settings: AppSettings, vm: PlayViewModel = viewModel(), onBack: () -> Unit = {}, onReview: (ImportedGame, String) -> Unit) {
     val s by vm.state.collectAsState()
     val request by PlayLaunch.request.collectAsState()
     // A position sent here from a review or a lesson: set it up, and clear the request.
     LaunchedEffect(request) { request?.let { vm.prepare(it); PlayLaunch.request.value = null } }
-    if (s.inGame) GamePane(s, vm, settings, onReview) else SetupPane(s, vm)
+    if (s.inGame) GamePane(s, vm, settings, onReview) else {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTap(Icons.AutoMirrored.Filled.ArrowBack, "Back to Train", onBack, size = 44)
+            Text(Drill.Play.title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.headlineSmall, color = Palette.colors.text, maxLines = 1)
+        }
+        SetupPane(s, vm)
+    }
 }
 
 // ── Setup ──
@@ -138,21 +148,40 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
     fun name(color: PieceColor) = if (color == s.userColor) ME else BOT
     fun rating(color: PieceColor) = if (color == s.userColor) s.userElo else s.botElo
     var askResign by remember { mutableStateOf(false) }
+    // The engine's view of the position on show, only while the bar is on.
+    var score by remember { mutableStateOf<Score?>(null) }
+    val shownFen = g.fenAt(shownPly)
+    if (settings.playEvalBar) LaunchedEffect(shownFen) {
+        score = runCatching { Graph.reviews.position(shownFen, settings.reviewSpeed.depth, settings.reviewSpeed.moveMs).score }.getOrNull() ?: score
+    }
 
-    BoardBody(spacing = 6.dp, footer = {
+    // Whose move it is sits on the player bars, not on a line of its own.
+    val badges = end == null && s.live
+    fun seatOf(color: PieceColor): Seat {
+        val mine = color == s.userColor
+        return Seat(
+            name(color), rating(color), color,
+            material = if (settings.showMaterial) materialDiff(board, color) else null,
+            badge = if (!badges) null else if (mine) (if (s.myTurn && !s.thinking) "Your move" else null) else (if (s.thinking) "thinking…" else null),
+            badgeOn = mine,
+            alert = if (badges && mine && s.myTurn && g.board.isCheck()) "Check" else null,
+        )
+    }
+
+    BoardBody(spacing = 2.dp, footer = {
         if (end != null) ActionBar {
-            RButton("Change bot", vm::leave, Modifier.weight(1f), style = ButtonStyle.Tonal)
-            RButton("Play again", vm::start, Modifier.weight(1f), style = ButtonStyle.Tonal)
+            RButton("Play again", vm::leave, Modifier.weight(1f), style = ButtonStyle.Tonal)
             RButton("Review game", { s.finished?.let { onReview(it.game, ME) } }, Modifier.weight(1.3f), enabled = s.finished != null)
         } else BoardToolbar {
             IconTap(Icons.AutoMirrored.Filled.Undo, "Undo", vm::takeback, enabled = g.moves.isNotEmpty(), size = 48)
+            IconTap(Icons.AutoMirrored.Filled.Redo, "Redo", vm::redo, enabled = s.redoable > 0 && s.canMove, size = 48)
             IconTap(Icons.Default.Lightbulb, "Hint", vm::hint, enabled = s.canMove, size = 48)
             IconTap(Icons.Default.SwapVert, "Flip board", vm::flip, size = 48)
             IconTap(Icons.Default.Handshake, "Offer a draw", vm::offerDraw, enabled = s.canMove, size = 48)
             IconTap(Icons.Default.Flag, "Resign", { askResign = true }, size = 48)
         }
     }) {
-        BoardWithSeats(Seat(name(orientation.opponent()), rating(orientation.opponent()), orientation.opponent()), Seat(name(orientation), rating(orientation), orientation)) {
+        BoardWithSeats(seatOf(orientation.opponent()), seatOf(orientation), if (settings.playEvalBar) EvalBar(score, orientation) else null) {
         ChessboardView(
             modifier = Modifier.fillMaxWidth().testTag("board"),
             board = board,
@@ -163,7 +192,7 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
             legalMoves = s.selected?.let { sq -> board.legalMoves().filter { it.from == sq } }.orEmpty(),
             arrows = when {
                 !s.live -> emptyList()
-                s.hintKind == HintKind.Best -> listOfNotNull(s.best?.let { EngineArrow(it.from, it.to, c.win) })
+                s.hintKind == HintKind.Best -> s.best.orEmpty().mapIndexed { i, b -> EngineArrow(b.from, b.to, if (i == 0) c.win else c.brand.copy(alpha = 0.7f)) }
                 else -> s.hints.orEmpty().mapIndexed { i, h -> EngineArrow(h.from, h.to, if (i == 0) c.win else c.brand.copy(alpha = 0.7f)) }
             },
             mated = if (s.live && end?.reason == wrklabs.chess.play.EndReason.Checkmate) wrklabs.chess.play.kingSquare(board, board.turn) else null,
@@ -177,7 +206,7 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
 
         PlayMoveStrip(s, vm)
 
-        Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!s.live) {
                 RCard(Modifier.fillMaxWidth()) {
                     Text(if (shownPly == 0) "The start of the game." else "After move $shownPly.", style = MaterialTheme.typography.bodyMedium, color = c.text)
@@ -190,20 +219,6 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
                 }
             }
             if (end == null) {
-                Text(
-                    when {
-                        s.thinking -> "$BOT is thinking…"
-                        s.checking -> "Checking your move…"
-                        s.myTurn -> buildString {
-                            append("Your move.")
-                            if (g.board.isCheck()) append(" You are in check.")
-                            // The bot's last move, when it is the last move of the game.
-                            if (g.moves.isNotEmpty() && g.turn == s.userColor) append(" $BOT played ${g.moves.last().san}.")
-                        }
-                        else -> ""
-                    },
-                    style = MaterialTheme.typography.bodyMedium, color = c.muted,
-                )
                 s.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text, fontWeight = FontWeight.Bold) }
                 s.hints?.let { hints ->
                     RCard(Modifier.fillMaxWidth()) {
@@ -212,7 +227,7 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
                         if (s.hintKind == HintKind.People) {
                             Text("At ${s.userElo}, players choose", style = MaterialTheme.typography.labelMedium, color = c.muted)
                             hints.forEach { h ->
-                                Row(Modifier.padding(top = 4.dp)) {
+                                Row(Modifier.fillMaxWidth().clickable { vm.attempt(h.from, h.to) }.padding(vertical = 4.dp)) {
                                     Text(h.san, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.text)
                                     Text(wrklabs.chess.maia.Human.share(h.share), style = MaterialTheme.typography.titleMedium, color = c.muted)
                                 }
@@ -224,9 +239,11 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
                                 b == null -> Text("The engine has nothing to add here.", style = MaterialTheme.typography.bodyMedium, color = c.muted)
                                 else -> {
                                     Text("The engine plays", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                                    Row(Modifier.padding(top = 4.dp)) {
-                                        Text(b.san, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.text)
-                                        Text(b.eval, style = MaterialTheme.typography.titleMedium, color = c.muted)
+                                    b.forEach { l ->
+                                        Row(Modifier.fillMaxWidth().clickable { vm.attempt(l.from, l.to) }.padding(vertical = 4.dp)) {
+                                            Text(l.san, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.text)
+                                            Text(l.eval, style = MaterialTheme.typography.titleMedium, color = c.muted)
+                                        }
                                     }
                                 }
                             }
@@ -247,15 +264,6 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
         }
     }
     s.promotion?.let { PromotionPicker(s.userColor, vm::choosePromotion, vm::cancelPromotion) }
-    s.warning?.let { w ->
-        AlertDialog(
-            onDismissRequest = vm::chooseAnother,
-            title = { Text("This looks like a blunder") },
-            text = { Text("${w.move.san} costs you about ${w.lost}% of your chances." + (w.bestSan?.let { " The engine prefers $it." } ?: "")) },
-            confirmButton = { TextButton(vm::playAnyway) { Text("Play it anyway") } },
-            dismissButton = { TextButton(vm::chooseAnother) { Text("Choose another") } },
-        )
-    }
     if (askResign) AlertDialog(
         onDismissRequest = { askResign = false },
         title = { Text("Resign this game?") },

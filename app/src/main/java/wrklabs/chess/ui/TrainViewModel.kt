@@ -30,6 +30,7 @@ import wrklabs.chess.model.ChessBoard
 import wrklabs.chess.model.Move
 import wrklabs.chess.model.PieceType
 import wrklabs.chess.model.Square
+import wrklabs.chess.review.ReviewService
 import wrklabs.chess.sound.SoundPlayer
 
 sealed class TrainState {
@@ -57,9 +58,37 @@ sealed class TrainState {
         val lineOn: LineOn? = null,
         val lastMove: Pair<Square, Square>? = null,
         /** A pawn is on its way to the last rank and the piece to promote to is being asked. */
-        val promotion: Pair<Square, Square>? = null
+        val promotion: Pair<Square, Square>? = null,
+        /** After the answer: moves of your own on the board, the engine answering each with its best. Nothing here is scored. */
+        val playOn: Boolean = false,
+        /** The engine is answering your move. */
+        val replying: Boolean = false,
+        /** The positions with you to move, oldest first, for undo while playing on. */
+        val trail: List<Pair<ChessBoard, Pair<Square, Square>?>> = emptyList(),
+        /** The engine's view of the position while playing on (from White's side). */
+        val playScore: Score? = null,
+        /** The board and last move the card had when playing on began, to go back to. */
+        val cardBoard: ChessBoard? = null,
+        val cardLast: Pair<Square, Square>? = null,
+        /** Your last move while playing on, and what the engine made of it: the position it was played in, its grade and what it cost. */
+        val verdict: PlayVerdict? = null,
     ) : TrainState()
 }
+
+/** What the engine made of one of your moves while playing on. The grade is null while it is still looking. */
+data class PlayVerdict(
+    val fen: String,
+    val move: Move,
+    val grade: MoveClass? = null,
+    val loss: Double = 0.0,
+    val bestSan: String? = null,
+    val bestUci: String? = null,
+    /** The full card is open, with the lines worked out for it. */
+    val open: Boolean = false,
+    val bestLine: String? = null,
+    val bestScore: Score? = null,
+    val playedLine: String? = null,
+)
 
 /** The two lines a wrong answer can show on the board. */
 enum class LineOn { Best, Played }
@@ -144,7 +173,8 @@ class TrainViewModel(
 
     fun onSquareClick(sq: Square) {
         val state = _trainState.value as? TrainState.Question ?: return
-        if (state.status != CardAnswerStatus.Unanswered) return
+        if (state.status != CardAnswerStatus.Unanswered && !state.playOn) return
+        if (state.replying) return
 
         val selected = state.selectedSquare
         if (selected == null) {
@@ -176,7 +206,7 @@ class TrainViewModel(
     /** A move from the board: a promotion first asks which piece. */
     fun onMove(from: Square, to: Square) {
         val state = _trainState.value as? TrainState.Question ?: return
-        if (state.status != CardAnswerStatus.Unanswered) return
+        if ((state.status != CardAnswerStatus.Unanswered && !state.playOn) || state.replying) return
         if (promotionMoves(state.board, from, to).isNotEmpty()) {
             _trainState.value = state.copy(selectedSquare = null, promotion = from to to)
             return
@@ -199,6 +229,7 @@ class TrainViewModel(
 
     fun onUserMove(move: Move) {
         val state = _trainState.value as? TrainState.Question ?: return
+        if (state.playOn) { if (!state.replying) playOnMove(state, move); return }
         if (state.status != CardAnswerStatus.Unanswered) return
 
         val newBoard = state.board.makeMove(move)
@@ -213,7 +244,7 @@ class TrainViewModel(
         _trainState.value = state.copy(board = newBoard, selectedSquare = null, userPlayedMove = move, status = CardAnswerStatus.Checking)
         checkJob?.cancel()
         checkJob = viewModelScope.launch {
-            val judged = judge(state.card, move) ?: Judged(Verdict.Wrong, MoveClass.MISTAKE, 0.0)
+            val judged = judge(state.card.fen, move, state.card.bestUci) ?: Judged(Verdict.Wrong, MoveClass.MISTAKE, 0.0)
             val now = _trainState.value as? TrainState.Question
             if (now == null || now.card.id != state.card.id || now.status != CardAnswerStatus.Checking) return@launch
             finish(now, move, newBoard, judged)
@@ -223,18 +254,25 @@ class TrainViewModel(
     /** What the engine makes of each card's position before the move, worked out once at the depth the answers are judged at. */
     private val bestCache = mutableMapOf<String, ReviewedPosition>()
 
-    private suspend fun search(fen: String, depth: Int = JUDGE_DEPTH, ms: Long = JUDGE_MS): ReviewedPosition? = searchPosition(fen, depth, ms)
+    /** Positions already looked at the usual depth, so the reply, the score and the verdict on a move share one search. */
+    private val looked = mutableMapOf<String, ReviewedPosition>()
+
+    private suspend fun search(fen: String, depth: Int = JUDGE_DEPTH, ms: Long = JUDGE_MS): ReviewedPosition? {
+        val usual = depth == JUDGE_DEPTH && ms == JUDGE_MS
+        if (usual) looked[fen]?.let { return it }
+        return searchPosition(fen, depth, ms)?.also { if (usual) looked[fen] = it }
+    }
 
     /**
      * The engine's view of a move other than the stored best, by the same rules as the review. The position before and the
      * position after are searched here, at the same depth, so the gap is the engine's and not the review's shallower one.
      * Null when it can't say.
      */
-    private suspend fun judge(card: MistakeCardPuzzle, move: Move): Judged? {
-        val (tree, id) = GameTree.create(card.fen).addMove(ROOT_ID, move.uci) ?: return null
+    private suspend fun judge(fen: String, move: Move, bestUci: String?): Judged? {
+        val (tree, id) = GameTree.create(fen).addMove(ROOT_ID, move.uci) ?: return null
         val parent = tree.nodes.getValue(ROOT_ID)
         val node = tree.nodes.getValue(id)
-        val before = bestCache[card.id] ?: search(card.fen)?.copy(bestMove = card.bestUci)?.also { bestCache[card.id] = it } ?: return null
+        val before = bestCache[fen] ?: search(fen)?.let { if (bestUci != null) it.copy(bestMove = bestUci) else it }?.also { bestCache[fen] = it } ?: return null
         val after = search(node.fen) ?: return null
         val review = MoveClassifier.classifyGame(listOf(parent, node), mapOf(parent.fen to before, node.fen to after)).moves[node.id] ?: return null
         return Judged(verdictFor(review.cls, review.loss, node.san?.endsWith("#") == true), review.cls, review.loss)
@@ -330,6 +368,134 @@ class TrainViewModel(
         }
     }
 
+    // ── Playing on after an answer ──
+
+    private var playJob: Job? = null
+
+    /**
+     * Starts playing on, from the position after a right answer (the engine answers first), or from the card's own position after a wrong
+     * one, so the right move can be tried. Only once the card has been answered.
+     */
+    fun playOn() {
+        val state = _trainState.value as? TrainState.Question ?: return
+        if (state.playOn || state.status != CardAnswerStatus.Correct && state.status != CardAnswerStatus.Wrong) return
+        whyJob?.cancel()
+        val start = if (state.status == CardAnswerStatus.Correct) state.board else ChessBoard.fromFen(state.card.fen)
+        val last = if (state.status == CardAnswerStatus.Correct) state.lastMove else state.card.opponentMove()
+        val base = state.copy(
+            playOn = true, board = start, lastMove = last, selectedSquare = null, promotion = null, whyStarted = false, lineOn = null,
+            replying = false, trail = emptyList(), playScore = null, verdict = null, cardBoard = state.board, cardLast = state.lastMove,
+        )
+        _trainState.value = base
+        if (start.turn == userSide(state.card)) { reached(base, start, last) } else engineReplies(base, start)
+    }
+
+    /** The side the card is asked from. */
+    private fun userSide(card: MistakeCardPuzzle) = if (card.fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
+
+    /** A position with you to move is on the board: keep it for undo and ask the engine how it stands. */
+    private fun reached(state: TrainState.Question, board: ChessBoard, last: Pair<Square, Square>?) {
+        _trainState.value = state.copy(board = board, lastMove = last, replying = false, trail = state.trail + (board to last))
+        scorePosition(state.card.id, board)
+    }
+
+    private fun scorePosition(cardId: String, board: ChessBoard) {
+        scoreJob?.cancel()
+        scoreJob = viewModelScope.launch {
+            val score = search(board.toFen())?.score
+            val now = _trainState.value as? TrainState.Question
+            if (now != null && now.card.id == cardId && now.playOn && now.board.toFen() == board.toFen()) _trainState.value = now.copy(playScore = score)
+        }
+    }
+
+    private var scoreJob: Job? = null
+
+    private fun playOnMove(state: TrainState.Question, move: Move) {
+        val board = state.board.makeMove(move)
+        SoundPlayer.playMove()
+        val fen = state.board.toFen()
+        val moved = state.copy(board = board, selectedSquare = null, lastMove = move.from to move.to, replying = true, verdict = PlayVerdict(fen, move))
+        _trainState.value = moved
+        scorePosition(state.card.id, board)
+        engineReplies(moved, board)
+        judgeJob?.cancel()
+        judgeJob = viewModelScope.launch {
+            val judged = judge(fen, move, null)
+            val bestUci = bestCache[fen]?.bestMove
+            val bestSan = bestUci?.let { ReviewService.sanOf(fen, it) }
+            val now = _trainState.value as? TrainState.Question
+            val v = now?.verdict
+            if (now == null || !now.playOn || v == null || v.fen != fen || v.move != move) return@launch
+            _trainState.value = now.copy(verdict = v.copy(grade = judged?.cls ?: MoveClass.GOOD, loss = judged?.loss ?: 0.0, bestSan = bestSan, bestUci = bestUci))
+        }
+    }
+
+    private var judgeJob: Job? = null
+
+    /** Opens or closes the full move card for your last move, working out its two lines the first time. */
+    fun toggleVerdict() {
+        val state = _trainState.value as? TrainState.Question ?: return
+        val v = state.verdict ?: return
+        if (v.grade == null) return
+        _trainState.value = state.copy(verdict = v.copy(open = !v.open))
+        if (v.open || v.bestLine != null) return
+        viewModelScope.launch {
+            val len = wrklabs.chess.Graph.settings.value.lineLength
+            val depth = WhyLine.depthFor(len, JUDGE_DEPTH)
+            val ms = WhyLine.msFor(len, JUDGE_MS)
+            val mover = if (v.fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
+            fun update(change: (PlayVerdict) -> PlayVerdict) {
+                val now = _trainState.value as? TrainState.Question
+                val cur = now?.verdict
+                if (now != null && cur != null && cur.fen == v.fen && cur.move == v.move) _trainState.value = now.copy(verdict = change(cur))
+            }
+            search(v.fen, depth, ms)?.let { best -> update { it.copy(bestLine = WhyLine.lineText(v.fen, best.pv, best.score, mover, len), bestScore = best.score) } }
+            val after = ChessBoard.fromFen(v.fen).makeMove(v.move).toFen()
+            search(after, depth, ms)?.let { a ->
+                val rest = WhyLine.plan(after, a.pv, WhyLine.isMating(a.score, mover.opponent()), len).map { it.uci }
+                update { it.copy(playedLine = WhyLine.sanLine(v.fen, listOf(v.move.uci) + rest)) }
+            }
+        }
+    }
+
+    /** The engine plays its best move in [board], and it is your turn again; when it has none the line is over. */
+    private fun engineReplies(state: TrainState.Question, board: ChessBoard) {
+        _trainState.value = state.copy(replying = true)
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            val reply = search(board.toFen())?.bestMove?.let { u -> board.legalMoves().firstOrNull { it.uci == u } }
+            kotlinx.coroutines.delay(400)
+            val now = _trainState.value as? TrainState.Question
+            if (now == null || now.card.id != state.card.id || !now.playOn || now.board.toFen() != board.toFen()) return@launch
+            if (reply == null) { _trainState.value = now.copy(replying = false); return@launch }
+            SoundPlayer.playMove()
+            val next = board.makeMove(reply)
+            reached(now, next, reply.from to reply.to)
+        }
+    }
+
+    /** Takes back your last move and the engine's answer to it. */
+    fun undoPlayOn() {
+        val state = _trainState.value as? TrainState.Question ?: return
+        if (!state.playOn || state.replying || state.trail.size < 2) return
+        playJob?.cancel(); judgeJob?.cancel()
+        val trail = state.trail.dropLast(1)
+        val (board, last) = trail.last()
+        _trainState.value = state.copy(board = board, lastMove = last, selectedSquare = null, promotion = null, trail = trail, playScore = null, verdict = null)
+        scorePosition(state.card.id, board)
+    }
+
+    /** Back to the card as it was when playing on began. */
+    fun endPlayOn() {
+        val state = _trainState.value as? TrainState.Question ?: return
+        if (!state.playOn) return
+        playJob?.cancel(); scoreJob?.cancel(); judgeJob?.cancel()
+        _trainState.value = state.copy(
+            playOn = false, replying = false, trail = emptyList(), playScore = null, verdict = null, selectedSquare = null, promotion = null,
+            board = state.cardBoard ?: state.board, lastMove = state.cardLast,
+        )
+    }
+
     /** "Show best" on a good move that wasn't the best. */
     fun showBest() {
         val state = _trainState.value as? TrainState.Question ?: return
@@ -337,6 +503,7 @@ class TrainViewModel(
     }
 
     fun nextCard() {
+        playJob?.cancel(); scoreJob?.cancel(); judgeJob?.cancel()
         checkJob?.cancel()
         whyJob?.cancel()
         explainJob?.cancel()
@@ -345,6 +512,7 @@ class TrainViewModel(
     }
 
     fun retryCurrentCard() {
+        playJob?.cancel(); scoreJob?.cancel()
         checkJob?.cancel()
         whyJob?.cancel()
         explainJob?.cancel()
@@ -361,7 +529,8 @@ class TrainViewModel(
             whyStarted = false,
             whyText = null,
             bestLine = null, bestScore = null, playedLine = null, lineOn = null,
-            lastMove = state.card.opponentMove()
+            lastMove = state.card.opponentMove(),
+            playOn = false, replying = false, trail = emptyList(), playScore = null, verdict = null, cardBoard = null, cardLast = null,
         )
     }
 }

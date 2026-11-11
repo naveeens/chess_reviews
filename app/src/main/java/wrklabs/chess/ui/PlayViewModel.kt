@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import wrklabs.chess.Graph
+import wrklabs.chess.engine.AnalyzeRequest
 import wrklabs.chess.engine.PieceColor
 import wrklabs.chess.importer.ImportedGame
 import wrklabs.chess.maia.Human
@@ -38,9 +39,6 @@ enum class HintKind { People, Best }
 
 /** The engine's best move here, with its evaluation from your side: "+0.30". */
 data class BestHint(val san: String, val from: Square, val to: Square, val eval: String)
-
-/** A move held back because the engine thinks it gives the game away, until you say to play it anyway. */
-data class BlunderWarning(val move: Move, val lost: Int, val bestSan: String?)
 
 /** A game that has ended: how it went, what to say about it, and the game ready to be reviewed. */
 data class Finished(val game: ImportedGame, val result: String, val title: String, val levelNote: String?)
@@ -71,12 +69,11 @@ data class PlayUi(
     val hints: List<HintLine>? = null,
     val hintsUsed: Int = 0,
     val hintKind: HintKind = HintKind.People,
-    val best: BestHint? = null,
+    val best: List<BestHint>? = null,
     val bestLoading: Boolean = false,
-    /** The engine is looking at the move you just made. */
-    val checking: Boolean = false,
-    val warning: BlunderWarning? = null,
     val takebacks: Int = 0,
+    /** How many moves a takeback has put back that can be played again. */
+    val redoable: Int = 0,
     /** Something the bot did that deserves a line: "Maia declines the draw". */
     val notice: String? = null,
     val finished: Finished? = null,
@@ -86,7 +83,7 @@ data class PlayUi(
     val live get() = viewPly == null
     val myTurn get() = game.end == null && game.turn == userColor
     /** Whether the board takes moves from you now. */
-    val canMove get() = myTurn && live && !checking && warning == null
+    val canMove get() = myTurn && live
     /** The level the bot plays at, as the setup shows it. */
     val autoOn get() = auto && custom == null
 }
@@ -101,12 +98,13 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
     private val reviews = Graph.reviews
     private val settings = Graph.settings
     private var bgJob: Job? = null
-    private var checkJob: Job? = null
     private var bestJob: Job? = null
     private val _state = MutableStateFlow(PlayUi())
     val state: StateFlow<PlayUi> = _state.asStateFlow()
     private val random = Random(System.nanoTime())
     private var botJob: Job? = null
+    /** The moves of the last takeback, oldest first, for redo; any new move forgets them. */
+    private var redoUcis: List<String> = emptyList()
     /** The bot's own outlook on each of its turns, for deciding whether to resign. */
     private val botOutlooks = mutableListOf<Outlook>()
     private val loadJob = viewModelScope.launch { load() }
@@ -161,7 +159,7 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 inGame = true, resume = null, game = PlayGame.replay(rec.ucis, fen = rec.startFen), startedAt = rec.startedAt, userWhite = rec.userWhite,
                 botElo = rec.botElo, userElo = rec.userElo, auto = rec.auto, flipped = false, viewPly = null, selected = null, promotion = null,
-                thinking = false, hints = null, best = null, bestLoading = false, checking = false, warning = null, hintsUsed = rec.hints, takebacks = rec.takebacks, notice = null, finished = null,
+                thinking = false, hints = null, best = null, bestLoading = false, hintsUsed = rec.hints, takebacks = rec.takebacks, notice = null, finished = null,
             )
         }
         afterChange()
@@ -169,7 +167,7 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Back to the setup, once the game is over (or abandoned: it stays saved to continue). */
     fun leave() {
-        botJob?.cancel(); bgJob?.cancel(); checkJob?.cancel(); bestJob?.cancel()
+        botJob?.cancel(); bgJob?.cancel(); bestJob?.cancel()
         _state.update { it.copy(inGame = false, thinking = false, viewPly = null, finished = null, custom = null) }
         viewModelScope.launch { _state.update { it.copy(resume = store.active(), results = store.results(), botElo = if (it.auto) (store.level() ?: it.botElo) else it.botElo) } }
     }
@@ -211,55 +209,8 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
         val s = _state.value
         val move = s.game.board.legalMoves().firstOrNull { it.from == from && it.to == to && it.promotion == promo } ?: return
         val next = s.game.play(move) ?: return
-        if (settings.value.blunderCheck) check(s.game, move, next) else commit(next, s.game, move)
+        commit(next, s.game, move)
     }
-
-    /** Asks the engine whether [move] gives the game away before it is played; if it does, holds it for a say from you. */
-    private fun check(before: PlayGame, move: Move, next: PlayGame) {
-        checkJob?.cancel()
-        bgJob?.cancel()
-        _state.update { it.copy(checking = true, selected = null, promotion = null, hints = null, best = null) }
-        checkJob = viewModelScope.launch {
-            val warning = runCatching { judge(before, move, next) }.getOrNull()
-            if (_state.value.game !== before) return@launch
-            if (warning == null) {
-                _state.update { it.copy(checking = false) }
-                commit(next, before, move)
-            } else {
-                _state.update { it.copy(checking = false, warning = warning) }
-                startBackground()
-            }
-        }
-    }
-
-    private suspend fun judge(before: PlayGame, move: Move, next: PlayGame): BlunderWarning? {
-        val speed = settings.value.reviewSpeed
-        val depth = minOf(speed.depth, CHECK_DEPTH)
-        val ms = minOf(speed.moveMs, CHECK_MS)
-        val was = reviews.position(before.fenAt(before.moves.size), depth, ms)
-        val end = next.end
-        val now = when {
-            end == null -> reviews.position(next.fenAt(next.moves.size), depth, ms).score
-            end.draw -> Score.Centipawns(0)
-            else -> return null          // it ends the game in a win
-        }
-        val lost = MoveCheck.drop(was.score, now, before.turn)
-        if (lost < MoveCheck.WARN_DROP || was.bestMove == move.uci) return null
-        val fen = before.fenAt(before.moves.size)
-        return BlunderWarning(move, lost.toInt(), was.bestMove?.let { ReviewService.sanOf(fen, it) })
-    }
-
-    /** Plays the move the warning held back. */
-    fun playAnyway() {
-        val s = _state.value
-        val w = s.warning ?: return
-        val next = s.game.play(w.move) ?: return
-        _state.update { it.copy(warning = null) }
-        commit(next, s.game, w.move)
-    }
-
-    /** Drops the move the warning held back, for you to choose another. */
-    fun chooseAnother() = _state.update { it.copy(warning = null) }
 
     /** The engine looks at each position of the game, newest first, for the review and for the checks: cheap when it has seen one before. */
     private fun startBackground() {
@@ -278,7 +229,8 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Puts [next] on the board in place of [before]; [move] is the one just made, for the sound. */
     private fun commit(next: PlayGame, before: PlayGame, move: Move?, notice: String? = null) {
-        _state.update { it.copy(game = next, selected = null, promotion = null, hints = null, best = null, viewPly = null, thinking = false, notice = notice) }
+        redoUcis = emptyList()
+        _state.update { it.copy(redoable = 0, game = next, selected = null, promotion = null, hints = null, best = null, viewPly = null, thinking = false, notice = notice) }
         if (move != null) sound(before, move)
         afterChange()
     }
@@ -332,14 +284,27 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
     /** Takes back your last move, and the bot's answer to it if it has made one, so it is your turn again. */
     fun takeback() {
         val s = _state.value
-        if (s.game.end != null || s.game.moves.isEmpty() || s.checking) return
+        if (s.game.end != null || s.game.moves.isEmpty()) return
         val plies = if (s.game.turn == s.userColor) 2 else 1
         val back = s.game.takeback(plies)
         if (back.turn != s.userColor || back.moves.size == s.game.moves.size) return   // nothing of yours to take back
         botJob?.cancel()
         botOutlooks.clear()
-        _state.update { it.copy(game = back, takebacks = it.takebacks + 1, selected = null, promotion = null, hints = null, best = null, warning = null, viewPly = null, thinking = false, notice = null) }
+        redoUcis = s.game.ucis.drop(back.moves.size)
+        _state.update { it.copy(redoable = redoUcis.size, game = back, takebacks = it.takebacks + 1, selected = null, promotion = null, hints = null, best = null, viewPly = null, thinking = false, notice = null) }
         persist(_state.value)
+    }
+
+    /** Plays again the moves the last takeback put back, and the bot answers if it is its turn. */
+    fun redo() {
+        val s = _state.value
+        if (redoUcis.isEmpty() || s.game.end != null) return
+        var g = s.game
+        for (uci in redoUcis) g = g.playUci(uci) ?: return
+        redoUcis = emptyList()
+        botJob?.cancel()
+        _state.update { it.copy(game = g, redoable = 0, selected = null, promotion = null, hints = null, best = null, viewPly = null, thinking = false, notice = null) }
+        afterChange()
     }
 
     /** Looks at an earlier position: [ply] moves in. The game itself waits. */
@@ -375,9 +340,12 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(bestLoading = true) }
         bestJob = viewModelScope.launch {
             val fen = g.fenAt(g.moves.size)
-            val found = runCatching { reviews.position(fen, BEST_DEPTH, BEST_MS) }.getOrNull()
-            val move = found?.bestMove?.let { uci -> g.board.legalMoves().firstOrNull { it.uci == uci } }
-            val hint = if (found != null && move != null) BestHint(move.san, move.from, move.to, MoveCheck.textFor(found.score, s.userColor)) else null
+            val found = runCatching { Graph.engine.analyze(AnalyzeRequest(fen = fen, multiPv = 2, depth = BEST_DEPTH, movetime = BEST_MS)) }.getOrNull()
+            val legal = g.board.legalMoves()
+            val hint = found?.lines.orEmpty().mapNotNull { l ->
+                val move = l.pv.firstOrNull()?.let { uci -> legal.firstOrNull { it.uci == uci } } ?: return@mapNotNull null
+                BestHint(move.san, move.from, move.to, MoveCheck.textFor(l.score, s.userColor))
+            }.ifEmpty { null }
             _state.update { if (it.game === g) it.copy(best = hint, bestLoading = false) else it }
             startBackground()
         }
@@ -436,8 +404,6 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
         const val BOT = "Maia"
         const val ME = "You"
         private const val MAIA_HISTORY = 8
-        private const val CHECK_DEPTH = 12
-        private const val CHECK_MS = 300L
         private const val BEST_DEPTH = 16
         private const val BEST_MS = 800L
     }

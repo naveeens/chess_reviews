@@ -12,9 +12,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import wrklabs.chess.Graph
-import wrklabs.chess.maia.Human
-import wrklabs.chess.maia.HumanMove
-import wrklabs.chess.maia.MaiaEncoder
 import wrklabs.chess.billing.ReviewQuota
 import wrklabs.chess.classifier.GameReport
 import wrklabs.chess.classifier.MoveClass
@@ -90,7 +87,6 @@ data class ReviewUiState(
     /** The opening the whole game came to, for the header. */
     val gameOpening: Opening? = null,
     /** How players of the mover's rating play the position before each move looked at, by node: Maia's view of it. */
-    val human: Map<String, HumanMove> = emptyMap(),
 ) {
     val currentNode: MoveNode get() = tree.nodes[currentNodeId] ?: tree.nodes.getValue(ROOT_ID)
     val board: ChessBoard get() = ChessBoard.fromFen(currentNode.fen)
@@ -458,32 +454,8 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (!quiet && nodeId != prev) sound(node)
-        loadHuman(nodeId)
         // While a line is being shown the engine is left alone: the line is what is being looked at.
         if (_state.value.whyFrom == null) refresh()
-    }
-
-    /** Asks Maia how people of the mover's rating play the position this game move was made in. A few milliseconds; shown when it arrives. */
-    private fun loadHuman(nodeId: String) {
-        val s = _state.value
-        if (nodeId == ROOT_ID || nodeId !in s.gameIds || nodeId in s.human) return
-        val node = s.tree.nodes[nodeId] ?: return
-        val uci = node.uci ?: return
-        val before = generateSequence(node.parentId?.let { s.tree.nodes[it] }) { n -> n.parentId?.let { s.tree.nodes[it] } }
-            .take(MaiaEncoder.HISTORY).map { it.fen }.toList().asReversed()
-        if (before.isEmpty()) return
-        val whiteMoved = ChessBoard.fromFen(before.last()).turn == PieceColor.WHITE
-        val info = s.info
-        val own = Human.clampElo(if (whiteMoved) info?.whiteRating else info?.blackRating)
-        val other = Human.clampElo(if (whiteMoved) info?.blackRating else info?.whiteRating, own)
-        val key = info?.key
-        viewModelScope.launch {
-            val probs = runCatching { Graph.maia.predict(before, own, other) }.getOrNull() ?: return@launch
-            val top = probs.maxByOrNull { it.value } ?: return@launch
-            val move = HumanMove(own, probs[uci] ?: 0f, top.key, top.value)
-            // A game opened since is not this one.
-            _state.update { if (it.info?.key == key) it.copy(human = it.human + (nodeId to move)) else it }
-        }
     }
 
     fun select(nodeId: String) = goTo(nodeId)

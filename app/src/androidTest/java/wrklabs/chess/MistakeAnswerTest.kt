@@ -62,4 +62,44 @@ class MistakeAnswerTest {
         rule.runOnIdle { vm!!.showWhy() }
         assertEquals(LineOn.Played, question()!!.lineOn)
     }
+
+    @Test fun afterAnAnswerYouCanPlayOnAndTheEngineAnswersEachMove() {
+        val pgn = "[Event \"t\"]\n[White \"A\"]\n[Black \"B\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0"
+        val game = ImportedGame("test:drill3", "test", "A", "B", 1500, 1500, "1-0", "casual", pgn, System.currentTimeMillis())
+        lateinit var review: ReviewViewModel
+        val settings = AppSettings()
+        rule.setContent { ChessTheme(settings.accent) { review = viewModel(); ReviewScreen(review, settings, onBack = {}, onAnalyseFromHere = {}) } }
+        rule.runOnIdle { review.open(game, "B") }
+        rule.waitUntil(120_000) { review.state.value.report != null && !review.state.value.reviewing }
+
+        var vm: TrainViewModel? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { vm = TrainViewModel(); vm!!.loadSession() }
+        fun question() = vm!!.trainState.value as? TrainState.Question
+        rule.waitUntil(20_000) { question() != null }
+        val card = question()!!.card
+        rule.runOnIdle { vm!!.playOn() }                                    // not before an answer
+        assertEquals(false, question()!!.playOn)
+
+        rule.runOnIdle { vm!!.onMove(Square.fromName("g8"), Square.fromName("f6")) }   // the mistake: wrong
+        rule.waitUntil(30_000) { question()?.status == CardAnswerStatus.Wrong }
+        rule.runOnIdle { vm!!.playOn() }
+        assertEquals(true, question()!!.playOn)
+        assertEquals(card.fen, question()!!.board.toFen())                  // a wrong answer plays on from the card's own position
+
+        rule.runOnIdle { vm!!.onMove(Square.fromName(card.bestUci.substring(0, 2)), Square.fromName(card.bestUci.substring(2, 4))) }
+        // The engine grades the move as it is played, and the full card opens on a tap.
+        rule.waitUntil(60_000) { question()?.verdict?.grade != null }
+        assertEquals(card.bestUci, question()!!.verdict!!.move.uci)
+        rule.runOnIdle { vm!!.toggleVerdict() }
+        assertEquals(true, question()!!.verdict!!.open)
+        rule.waitUntil(60_000) { question()?.verdict?.bestLine != null }
+        rule.waitUntil(60_000) { question()?.replying == false && question()!!.trail.size == 2 }
+        assertEquals(card.fen.split(" ")[1], question()!!.board.toFen().split(" ")[1])   // your turn again after the engine's answer
+        rule.runOnIdle { vm!!.undoPlayOn() }
+        assertEquals(card.fen, question()!!.board.toFen())
+        assertEquals(null, question()!!.verdict)                            // undone with the move
+        rule.runOnIdle { vm!!.endPlayOn() }
+        assertEquals(false, question()!!.playOn)
+        assertEquals(CardAnswerStatus.Wrong, question()!!.status)
+    }
 }

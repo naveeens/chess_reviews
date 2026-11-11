@@ -64,8 +64,8 @@ fun SettingsScreen(settings: AppSettings) {
             Group("Play") {
                 Toggle("Analyse while I play", settings.analyseWhilePlaying) { v -> store.update { copy(analyseWhilePlaying = v) } }
                 Text("The engine looks at the game as it goes, so its review is ready at the end. Uses more battery.", style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(bottom = 10.dp))
-                Toggle("Warn before a blunder", settings.blunderCheck) { v -> store.update { copy(blunderCheck = v) } }
-                Text("The engine checks each move you make and asks first if it gives the game away.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                Toggle("Evaluation bar", settings.playEvalBar) { v -> store.update { copy(playEvalBar = v) } }
+                Text("Shows who is ahead beside the board while you play. Off by default, as it gives away how your moves are doing.", style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
 
             val pro by Graph.pro.owned.collectAsState()

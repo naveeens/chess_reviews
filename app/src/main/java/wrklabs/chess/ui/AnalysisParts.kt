@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +43,7 @@ import wrklabs.chess.ui.theme.Palette
  * The circle is the player's colour, white or black, and holds their score: 1, 0 or ½ (nothing while the result is unknown).
  */
 @Composable
-fun PlayerBar(name: String, rating: Int?, color: PieceColor, accuracy: Double?, modifier: Modifier = Modifier, score: String? = null, material: Int? = null) {
+fun PlayerBar(name: String, rating: Int?, color: PieceColor, accuracy: Double?, modifier: Modifier = Modifier, score: String? = null, material: Int? = null, badge: String? = null, badgeOn: Boolean = false, alert: String? = null) {
     val c = Palette.colors
     Row(
         modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
@@ -55,6 +56,9 @@ fun PlayerBar(name: String, rating: Int?, color: PieceColor, accuracy: Double?, 
             Text(name, style = MaterialTheme.typography.titleSmall, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             if (rating != null) Text(rating.toString(), style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1)
         }
+        if (alert != null) Chip(alert, color = c.danger.copy(alpha = 0.2f), textColor = c.danger)
+        if (badge != null) Chip(badge, color = if (badgeOn) c.brand else c.button, textColor = if (badgeOn) c.brandInk else c.muted)
+        if (accuracy != null) Chip(accuracyChip(accuracy), color = c.brandCard, textColor = c.brandCardText)
         if (material != null && material != 0) {
             Text(
                 if (material > 0) "+$material" else "\u2212${-material}",
@@ -62,7 +66,6 @@ fun PlayerBar(name: String, rating: Int?, color: PieceColor, accuracy: Double?, 
                 modifier = Modifier.semantics { contentDescription = if (material > 0) "Ahead by $material points" else "Behind by ${-material} points" },
             )
         }
-        if (accuracy != null) Chip(accuracyChip(accuracy), color = c.brandCard, textColor = c.brandCardText)
     }
 }
 
@@ -73,7 +76,7 @@ fun EvalBar(score: Score?, orientation: PieceColor, modifier: Modifier = Modifie
     val whiteWin = (score?.winPercent() ?: 50.0) / 100.0
     val bottomIsWhite = orientation == PieceColor.WHITE
     val share by animateFloatAsState(
-        ((if (bottomIsWhite) whiteWin else 1 - whiteWin).toFloat()).coerceIn(0.02f, 0.98f),
+        ((if (bottomIsWhite) whiteWin else 1 - whiteWin).toFloat()).coerceIn(if (score is Score.Mate) 0f else 0.02f, if (score is Score.Mate) 1f else 0.98f),
         tween(350), label = "eval",
     )
     val bottomColor = if (bottomIsWhite) c.barLight else c.barDark
@@ -122,14 +125,14 @@ fun EvalStrip(score: Score?, orientation: PieceColor, modifier: Modifier = Modif
     val whiteWin = (score?.winPercent() ?: 50.0) / 100.0
     val bottomIsWhite = orientation == PieceColor.WHITE
     val share by animateFloatAsState(
-        ((if (bottomIsWhite) whiteWin else 1 - whiteWin).toFloat()).coerceIn(0.02f, 0.98f),
+        ((if (bottomIsWhite) whiteWin else 1 - whiteWin).toFloat()).coerceIn(if (score is Score.Mate) 0f else 0.02f, if (score is Score.Mate) 1f else 0.98f),
         tween(350), label = "eval",
     )
     val ours = if (bottomIsWhite) c.barLight else c.barDark
     val theirs = if (bottomIsWhite) c.barDark else c.barLight
     val leaderIsBottom = (whiteWin >= 0.5) == bottomIsWhite
     val leaderColor = if (leaderIsBottom) ours else theirs
-    Box(modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).height(16.dp).clip(RoundedCornerShape(5.dp)).background(theirs)) {
+    Box(modifier.testTag("evalStrip").fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).height(16.dp).clip(RoundedCornerShape(5.dp)).background(theirs)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(share).background(ours))
         Box(Modifier.align(Alignment.Center).fillMaxHeight().width(1.dp).background(c.muted.copy(alpha = 0.35f)))
         Text(

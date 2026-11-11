@@ -39,12 +39,17 @@ data class AppSettings(
     val autoReview: Boolean = true,
     /** In a review, the engine answers the moves you make off the game with the opponent's reply. */
     val opponentReply: Boolean = false,
+    /** On the analysis board: what players of a rating play here, and how often they play the move on the board (Maia). */
+    val showHumanMoves: Boolean = true,
+    /** Under the move strip on the analysis board: what people play (true), or the engine's lines (false). */
+    val peopleLines: Boolean = false,
     /** How many moves "Show why" and the best line play out. */
     val lineLength: Int = wrklabs.chess.ui.WhyLine.DEFAULT,
     /** In a game against Maia, the engine looks at the positions as they come, so the review is ready when it ends. */
     val analyseWhilePlaying: Boolean = true,
     /** In a game against Maia, a move that gives the game away is checked with the engine before it is played. */
-    val blunderCheck: Boolean = false,
+    /** The evaluation bar beside the board when playing Maia. */
+    val playEvalBar: Boolean = false,
 ) {
     val hasAccounts get() = chesscomUser.isNotBlank() || lichessUser.isNotBlank()
 }
@@ -85,8 +90,10 @@ class SettingsStore(context: Context) {
             reviewSpeed = prefs.enum("reviewSpeed", d.reviewSpeed),
             autoReview = prefs.getBoolean("autoReview", d.autoReview),
             opponentReply = prefs.getBoolean("opponentReply", d.opponentReply),
+            showHumanMoves = prefs.getBoolean("showHumanMoves", d.showHumanMoves),
+            peopleLines = prefs.getBoolean("peopleLines", d.peopleLines),
             analyseWhilePlaying = prefs.getBoolean("analyseWhilePlaying", d.analyseWhilePlaying),
-            blunderCheck = prefs.getBoolean("blunderCheck", d.blunderCheck),
+            playEvalBar = prefs.getBoolean("playEvalBar", d.playEvalBar),
             lineLength = prefs.getInt("lineLength", d.lineLength).coerceIn(wrklabs.chess.ui.WhyLine.OPTIONS.first(), wrklabs.chess.ui.WhyLine.OPTIONS.last()),
         )
     }
@@ -110,8 +117,10 @@ class SettingsStore(context: Context) {
             .putString("reviewSpeed", s.reviewSpeed.name)
             .putBoolean("autoReview", s.autoReview)
             .putBoolean("opponentReply", s.opponentReply)
+            .putBoolean("showHumanMoves", s.showHumanMoves)
+            .putBoolean("peopleLines", s.peopleLines)
             .putBoolean("analyseWhilePlaying", s.analyseWhilePlaying)
-            .putBoolean("blunderCheck", s.blunderCheck)
+            .putBoolean("playEvalBar", s.playEvalBar)
             .putInt("lineLength", s.lineLength)
             .apply()
     }

@@ -2,28 +2,15 @@ package wrklabs.chess
 
 import org.junit.Assert.*
 import org.junit.Test
-import wrklabs.chess.classifier.MoveClass
 import wrklabs.chess.maia.Human
 import wrklabs.chess.maia.HumanMove
 
 class HumanTest {
     private fun h(played: Float, top: Float) = HumanMove(1500, played, "g1f3", top)
 
-    @Test fun aSlipSaysHowOftenItIsPlayedAndWhatPeoplePlayInstead() {
-        assertEquals("3% play this at 1500 · 41% play Nf3", Human.note(h(0.03f, 0.41f), "Nf3", MoveClass.MISTAKE))
-    }
-
-    @Test fun aSlipThatIsTheCommonMoveSaysSo() {
-        assertEquals("The most common move at 1500 (41%)", Human.note(h(0.41f, 0.41f), "Nf3", MoveClass.BLUNDER))
-    }
-
-    @Test fun aFindSaysHowRareItIs() {
-        assertEquals("Only 2% find this at 1500", Human.note(h(0.02f, 0.5f), "Nf3", MoveClass.GREAT))
-        assertEquals("Only <1% find this at 1500", Human.note(h(0.002f, 0.5f), "Nf3", MoveClass.BRILLIANT))
-    }
-
-    @Test fun ordinaryMovesNeedNoComment() {
-        for (c in listOf(MoveClass.BEST, MoveClass.EXCELLENT, MoveClass.GOOD, MoveClass.BOOK)) assertNull(Human.note(h(0.1f, 0.4f), "Nf3", c))
+    @Test fun anyMoveCanBeDescribedWhateverItsGrade() {
+        assertEquals("The most common move at 1500 (41%)", Human.describe(h(0.41f, 0.41f), "Nf3"))
+        assertEquals("12% play this at 1500 · 41% play Nf3", Human.describe(h(0.12f, 0.41f), "Nf3"))
     }
 
     @Test fun ratingsAreHeldInsideWhatTheModelKnows() {
