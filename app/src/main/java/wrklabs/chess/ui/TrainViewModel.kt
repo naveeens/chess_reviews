@@ -47,13 +47,18 @@ sealed class TrainState {
         /** What the engine made of the answer, and by how much it fell short of the best. */
         val grade: MoveClass? = null,
         val loss: Double = 0.0,
-        /** "Show why": the opponent's best reply is being played (or was), and what it came to. */
-        val whyStarted: Boolean = false,
-        val whyText: String? = null,
+        /** "Show line": the opponent's best reply is being played (or was), and what it came to. */
+        val lineStarted: Boolean = false,
+        val lineNote: String? = null,
         /** For a wrong answer, worked out once it is given: the engine's better line, and what followed the move that was played. */
         val bestLine: String? = null,
         val bestScore: Score? = null,
         val playedLine: String? = null,
+        /** The moves behind those two texts, so "Show line" plays exactly what the card says: the better line from the card's
+         *  position, and what followed the played move (after it). Empty until worked out. */
+        val bestMoves: List<String> = emptyList(),
+        val playedMoves: List<String> = emptyList(),
+
         /** Which of the two lines is on the board. */
         val lineOn: LineOn? = null,
         val lastMove: Pair<Square, Square>? = null,
@@ -72,7 +77,10 @@ sealed class TrainState {
         val cardLast: Pair<Square, Square>? = null,
         /** Your last move while playing on, and what the engine made of it: the position it was played in, its grade and what it cost. */
         val verdict: PlayVerdict? = null,
-    ) : TrainState()
+    ) : TrainState() {
+        /** The first move of the better line, for the card's title. */
+        val bestSan: String? get() = bestMoves.firstOrNull()?.let { ReviewService.sanOf(card.fen, it) }
+    }
 }
 
 /** What the engine made of one of your moves while playing on. The grade is null while it is still looking. */
@@ -300,7 +308,7 @@ class TrainViewModel(
         }
     }
 
-    private var whyJob: Job? = null
+    private var lineJob: Job? = null
     private var explainJob: Job? = null
 
     /** After a wrong answer: the engine's better line, and what follows the move that was played, as text for the card. */
@@ -308,27 +316,27 @@ class TrainViewModel(
         explainJob?.cancel()
         explainJob = viewModelScope.launch {
             val len = wrklabs.chess.Graph.settings.value.lineLength
-            val depth = WhyLine.depthFor(len, JUDGE_DEPTH)
-            val ms = WhyLine.msFor(len, JUDGE_MS)
+            val depth = ShowLine.depthFor(len, JUDGE_DEPTH)
+            val ms = ShowLine.msFor(len, JUDGE_MS)
             val mover = if (card.fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
             fun update(change: (TrainState.Question) -> TrainState.Question) {
                 val now = _trainState.value as? TrainState.Question
                 if (now != null && now.card.id == card.id && now.status == CardAnswerStatus.Wrong) _trainState.value = change(now)
             }
             search(card.fen, depth, ms)?.let { best ->
-                val text = WhyLine.lineText(card.fen, best.pv, best.score, mover, len)
-                update { it.copy(bestLine = text, bestScore = best.score) }
+                val moves = ShowLine.plan(card.fen, best.pv, ShowLine.isMating(best.score, mover), len).map { it.uci }
+                update { it.copy(bestLine = ShowLine.sanLine(card.fen, moves), bestScore = best.score, bestMoves = moves) }
             }
             val afterFen = ChessBoard.fromFen(card.fen).makeMove(move).toFen()
             search(afterFen, depth, ms)?.let { after ->
-                val rest = WhyLine.plan(afterFen, after.pv, WhyLine.isMating(after.score, mover.opponent()), len).map { it.uci }
-                update { it.copy(playedLine = WhyLine.sanLine(card.fen, listOf(move.uci) + rest)) }
+                val rest = ShowLine.plan(afterFen, after.pv, ShowLine.isMating(after.score, mover.opponent()), len).map { it.uci }
+                update { it.copy(playedLine = ShowLine.sanLine(card.fen, listOf(move.uci) + rest), playedMoves = rest) }
             }
         }
     }
 
     /** What followed the move that was played: the engine's best reply to it, played out on the board. */
-    fun showWhy() = playOut(LineOn.Played)
+    fun showLine() = playOut(LineOn.Played)
 
     /** The engine's better line, played out from the position the answer was asked in. */
     fun showBestLine() = playOut(LineOn.Best)
@@ -343,22 +351,27 @@ class TrainViewModel(
         val startFen = start.toFen()
         val mover = if (startFen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
         _trainState.value = state.copy(
-            board = start, selectedSquare = null, whyStarted = true, whyText = null, lineOn = on,
+            board = start, selectedSquare = null, lineStarted = true, lineNote = null, lineOn = on,
             lastMove = if (on == LineOn.Played) move.from to move.to else card.opponentMove(),
         )
-        whyJob?.cancel()
-        whyJob = viewModelScope.launch {
+        lineJob?.cancel()
+        lineJob = viewModelScope.launch {
             val len = wrklabs.chess.Graph.settings.value.lineLength
-            val position = search(startFen, WhyLine.depthFor(len, JUDGE_DEPTH), WhyLine.msFor(len, JUDGE_MS))
             fun update(change: (TrainState.Question) -> TrainState.Question) {
                 val now = _trainState.value as? TrainState.Question
                 if (now != null && now.card.id == card.id && now.lineOn == on) _trainState.value = change(now)
             }
-            if (position == null) { update { it.copy(whyText = "The engine had nothing to add here.") }; return@launch }
+            // The moves the card already shows, so the board plays what it says; a search only if they are not worked out yet.
+            val stored = if (on == LineOn.Best) state.bestMoves else state.playedMoves
+            val ucis = stored.ifEmpty {
+                val position = search(startFen, ShowLine.depthFor(len, JUDGE_DEPTH), ShowLine.msFor(len, JUDGE_MS))
+                if (position == null) { update { it.copy(lineNote = "The engine had nothing to add here.") }; return@launch }
+                ShowLine.plan(startFen, position.pv, ShowLine.isMating(position.score, mover), len).map { it.uci }
+            }
             var board = start
-            val plan = WhyLine.plan(startFen, position.pv, WhyLine.isMating(position.score, mover), len)
+            val plan = ShowLine.moves(startFen, ucis)
             for ((i, m) in plan.withIndex()) {
-                kotlinx.coroutines.delay(if (i == 0) 500 else WhyLine.PLY_MS)
+                kotlinx.coroutines.delay(if (i == 0) 500 else ShowLine.PLY_MS)
                 if ((_trainState.value as? TrainState.Question)?.lineOn != on) return@launch
                 board = board.makeMove(m)
                 SoundPlayer.playMove()
@@ -379,11 +392,11 @@ class TrainViewModel(
     fun playOn() {
         val state = _trainState.value as? TrainState.Question ?: return
         if (state.playOn || state.status != CardAnswerStatus.Correct && state.status != CardAnswerStatus.Wrong) return
-        whyJob?.cancel()
+        lineJob?.cancel()
         val start = if (state.status == CardAnswerStatus.Correct) state.board else ChessBoard.fromFen(state.card.fen)
         val last = if (state.status == CardAnswerStatus.Correct) state.lastMove else state.card.opponentMove()
         val base = state.copy(
-            playOn = true, board = start, lastMove = last, selectedSquare = null, promotion = null, whyStarted = false, lineOn = null,
+            playOn = true, board = start, lastMove = last, selectedSquare = null, promotion = null, lineStarted = false, lineOn = null,
             replying = false, trail = emptyList(), playScore = null, verdict = null, cardBoard = state.board, cardLast = state.lastMove,
         )
         _trainState.value = base
@@ -441,19 +454,19 @@ class TrainViewModel(
         if (v.open || v.bestLine != null) return
         viewModelScope.launch {
             val len = wrklabs.chess.Graph.settings.value.lineLength
-            val depth = WhyLine.depthFor(len, JUDGE_DEPTH)
-            val ms = WhyLine.msFor(len, JUDGE_MS)
+            val depth = ShowLine.depthFor(len, JUDGE_DEPTH)
+            val ms = ShowLine.msFor(len, JUDGE_MS)
             val mover = if (v.fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
             fun update(change: (PlayVerdict) -> PlayVerdict) {
                 val now = _trainState.value as? TrainState.Question
                 val cur = now?.verdict
                 if (now != null && cur != null && cur.fen == v.fen && cur.move == v.move) _trainState.value = now.copy(verdict = change(cur))
             }
-            search(v.fen, depth, ms)?.let { best -> update { it.copy(bestLine = WhyLine.lineText(v.fen, best.pv, best.score, mover, len), bestScore = best.score) } }
+            search(v.fen, depth, ms)?.let { best -> update { it.copy(bestLine = ShowLine.lineText(v.fen, best.pv, best.score, mover, len), bestScore = best.score) } }
             val after = ChessBoard.fromFen(v.fen).makeMove(v.move).toFen()
             search(after, depth, ms)?.let { a ->
-                val rest = WhyLine.plan(after, a.pv, WhyLine.isMating(a.score, mover.opponent()), len).map { it.uci }
-                update { it.copy(playedLine = WhyLine.sanLine(v.fen, listOf(v.move.uci) + rest)) }
+                val rest = ShowLine.plan(after, a.pv, ShowLine.isMating(a.score, mover.opponent()), len).map { it.uci }
+                update { it.copy(playedLine = ShowLine.sanLine(v.fen, listOf(v.move.uci) + rest)) }
             }
         }
     }
@@ -505,7 +518,7 @@ class TrainViewModel(
     fun nextCard() {
         playJob?.cancel(); scoreJob?.cancel(); judgeJob?.cancel()
         checkJob?.cancel()
-        whyJob?.cancel()
+        lineJob?.cancel()
         explainJob?.cancel()
         _currentIndex.value += 1
         showCurrentCard()
@@ -514,7 +527,7 @@ class TrainViewModel(
     fun retryCurrentCard() {
         playJob?.cancel(); scoreJob?.cancel()
         checkJob?.cancel()
-        whyJob?.cancel()
+        lineJob?.cancel()
         explainJob?.cancel()
         val state = _trainState.value as? TrainState.Question ?: return
         val originalBoard = ChessBoard.fromFen(state.card.fen)
@@ -526,9 +539,9 @@ class TrainViewModel(
             bestShown = false,
             grade = null,
             loss = 0.0,
-            whyStarted = false,
-            whyText = null,
-            bestLine = null, bestScore = null, playedLine = null, lineOn = null,
+            lineStarted = false,
+            lineNote = null,
+            bestLine = null, bestScore = null, playedLine = null, bestMoves = emptyList(), playedMoves = emptyList(), lineOn = null,
             lastMove = state.card.opponentMove(),
             playOn = false, replying = false, trail = emptyList(), playScore = null, verdict = null, cardBoard = null, cardLast = null,
         )

@@ -238,9 +238,9 @@ private fun BoardScreen(s: ReviewUiState, vm: ReviewViewModel, settings: AppSett
                 lastMove = s.lastMove,
                 selectedSquare = s.selectedSquare,
                 legalMoves = s.legalMoves,
-                arrows = if (s.whyFrom != null) emptyList() else bestArrow(s.showingBest, review, arrowMove, settings.showArrows),
+                arrows = if (s.lineFrom != null) emptyList() else bestArrow(s.showingBest, review, arrowMove, settings.showArrows),
                 badge = (when {
-                    s.whyFrom != null -> s.report?.moves?.get(s.currentNodeId) ?: s.grades[s.currentNodeId]
+                    s.lineFrom != null -> s.report?.moves?.get(s.currentNodeId) ?: s.grades[s.currentNodeId]
                     !s.showingBest && !s.onBranch -> review
                     else -> s.grades[s.currentNodeId]
                 })?.let { r -> s.currentNode.to?.let { Square.fromName(it) to r.cls } },
@@ -341,7 +341,7 @@ private fun Toolbar(s: ReviewUiState, vm: ReviewViewModel, settings: AppSettings
             }
         }
         IconTap(Icons.Default.SwapVert, "Flip board", vm::flip, size = 48)
-        // Back to the game from a variation, the engine's line or "Show why". Always there, dim until there is somewhere to go,
+        // Back to the game from a variation, the engine's line or "Show line". Always there, dim until there is somewhere to go,
         // so the buttons beside it do not move.
         IconTap(Icons.AutoMirrored.Filled.Undo, "Resume the game", vm::resume, enabled = s.canResume, size = 48, tint = if (s.canResume) c.brand else c.text)
         StepButtons(vm::previous, vm::next, vm::first, vm::last)
@@ -368,9 +368,10 @@ private fun MoveCard(s: ReviewUiState, vm: ReviewViewModel, lineLength: Int) {
     // Theory and forced moves have nothing to be improved on.
     val noAlternative = r?.cls == MoveClass.BOOK || r?.cls == MoveClass.FORCED
     val sug = s.suggestion.takeIf { !noAlternative }
+    val gameOver = remember(node.fen) { ChessBoard.fromFen(node.fen).let { it.isCheckmate() || it.isStalemate() } }
     // The only words under the title are the ones that are news: that the engine had nothing to add, or is still at work.
     val note: String? = when {
-        s.whyFrom != null -> s.whyText
+        s.lineFrom != null -> s.lineNote
         r == null && s.onBranch -> if (s.thinking) "The engine is replying…" else "The engine is looking at it…"
         else -> null
     }
@@ -383,15 +384,16 @@ private fun MoveCard(s: ReviewUiState, vm: ReviewViewModel, lineLength: Int) {
         best = sug?.let { sg ->
             val parentFen = node.parentId?.let { s.tree.nodes[it]?.fen }
             val mover = if (node.ply % 2 == 1) PieceColor.WHITE else PieceColor.BLACK
-            val line = remember(sg.candidate, parentFen, lineLength) { parentFen?.let { WhyLine.lineText(it, sg.candidate.pv, sg.candidate.score, mover, lineLength) } }
-            LineChoice(sg.label, evalLabel(sg.candidate.score), line, on = s.showingBest)
+            val line = remember(sg.candidate, parentFen, lineLength) { parentFen?.let { ShowLine.lineText(it, sg.candidate.pv, sg.candidate.score, mover, lineLength) } }
+            LineChoice("${sg.label} · ${sg.candidate.san}", evalLabel(sg.candidate.score), line, on = s.showingBest)
         },
         bestPending = sug == null && s.candidatesPending && !atStart && !noAlternative && r?.bestMove != null,
-        played = if (r != null && r.cls in setOf(MoveClass.MISTAKE, MoveClass.MISS, MoveClass.BLUNDER)) {
-            LineChoice("Played", "", s.playedLine?.takeIf { s.playedLineFor == node.id }, on = s.whyFrom != null)
+        // After mate or stalemate there is nothing left to play.
+        played = if (r != null && !atStart && vm.hasLine(r.cls) && !gameOver) {
+            LineChoice("Played", "", s.playedLine?.takeIf { s.playedLineFor == node.id }, on = s.lineFrom != null)
         } else null,
         onBest = { sug?.let { vm.showCandidate(it.candidate.uci) } },
-        onPlayed = vm::showWhy,
+        onPlayed = vm::showLine,
     )
 }
 

@@ -3,8 +3,8 @@ package wrklabs.chess.ui
 import wrklabs.chess.model.ChessBoard
 import wrklabs.chess.model.Move
 
-/** "Show why" and the best line: which of the engine's moves to play out. The review, Train and Puzzles all use it. */
-object WhyLine {
+/** "Show line" and the best line: which of the engine's moves to play out. The review, Train and Puzzles all use it. */
+object ShowLine {
     /** How many single moves (of either side) it plays unless you say otherwise in Settings. */
     const val DEFAULT = 10
     /** How long each move of a played-out line stays on the board before the next, in milliseconds. */
@@ -36,6 +36,18 @@ object WhyLine {
             first = false
         }
         return out.toString().trim()
+    }
+
+    /** [ucis] as moves from `fen`, as far as they are legal. */
+    fun moves(fen: String, ucis: List<String>): List<Move> {
+        var board = ChessBoard.fromFen(fen)
+        val out = mutableListOf<Move>()
+        for (uci in ucis) {
+            val move = board.legalMoves().firstOrNull { it.uci == uci } ?: break
+            out += move
+            board = board.makeMove(move)
+        }
+        return out
     }
 
     /** The engine's line from `fen` as text, as far as it would be played out: [mover] is who plays its first move. */

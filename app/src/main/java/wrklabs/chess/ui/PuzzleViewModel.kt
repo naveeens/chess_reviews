@@ -33,15 +33,17 @@ sealed class PuzzleState {
         val failed: Boolean = false,
         /** The opponent's reply is on its way. */
         val replying: Boolean = false,
-        /** The move you got wrong, and the one that was wanted, worked out before "Show why" moves the pieces. */
+        /** The move you got wrong, and the one that was wanted, worked out before "Show line" moves the pieces. */
         val wrongMove: Move? = null,
         val bestSan: String? = null,
-        /** "Show why": the opponent's best reply to your move is being played (or was), and what it came to. */
-        val whyStarted: Boolean = false,
-        val whyText: String? = null,
+        /** "Show line": the opponent's best reply to your move is being played (or was), and what it came to. */
+        val lineStarted: Boolean = false,
+        val lineNote: String? = null,
         /** For a wrong move, as text for the card: the puzzle's line, what followed the move that was played, and the engine's grade for it. */
         val bestLine: String? = null,
         val playedLine: String? = null,
+        /** The moves behind [playedLine], after the wrong move, so "Show line" plays exactly what the card says. */
+        val playedMoves: List<String> = emptyList(),
         val grade: wrklabs.chess.classifier.MoveClass? = null,
         val loss: Double = 0.0,
         /** The position the wrong move was made in. */
@@ -82,7 +84,7 @@ class PuzzleViewModel(
 
     fun loadSession() {
         replyJob?.cancel()
-        whyJob?.cancel()
+        lineJob?.cancel()
         viewModelScope.launch {
             _state.value = PuzzleState.Loading
             _summary.value = puzzles.summary()
@@ -156,7 +158,7 @@ class PuzzleViewModel(
             val len = wrklabs.chess.Graph.settings.value.lineLength
             _state.value = q.copy(
                 selectedSquare = null, status = PuzzleStatus.Wrong, failed = true, wrongMove = move, bestSan = q.board.legalMoves().find { it.uci == q.expected }?.san,
-                beforeFen = q.board.toFen(), bestLine = WhyLine.sanLine(q.board.toFen(), q.card.puzzle.moves.drop(q.step).take(len)),
+                beforeFen = q.board.toFen(), bestLine = ShowLine.sanLine(q.board.toFen(), q.card.puzzle.moves.drop(q.step).take(len)),
             )
             explain(q, move)
             if (!q.failed) record(q, solved = false)
@@ -192,7 +194,7 @@ class PuzzleViewModel(
         }
     }
 
-    private var whyJob: Job? = null
+    private var lineJob: Job? = null
     private var explainJob: Job? = null
 
     /** After a wrong move: what followed it, and the engine's grade for it, as text for the card. */
@@ -200,8 +202,8 @@ class PuzzleViewModel(
         explainJob?.cancel()
         explainJob = viewModelScope.launch {
             val len = wrklabs.chess.Graph.settings.value.lineLength
-            val depth = WhyLine.depthFor(len, JUDGE_DEPTH)
-            val ms = WhyLine.msFor(len, JUDGE_MS)
+            val depth = ShowLine.depthFor(len, JUDGE_DEPTH)
+            val ms = ShowLine.msFor(len, JUDGE_MS)
             val fen = q.board.toFen()
             val afterFen = q.board.makeMove(move).toFen()
             fun update(change: (PuzzleState.Question) -> PuzzleState.Question) {
@@ -209,8 +211,8 @@ class PuzzleViewModel(
                 if (now != null && now.card.puzzle.id == q.card.puzzle.id && now.status == PuzzleStatus.Wrong) _state.value = change(now)
             }
             val after = searchPosition(afterFen, depth, ms) ?: return@launch
-            val rest = WhyLine.plan(afterFen, after.pv, WhyLine.isMating(after.score, q.board.turn.opponent()), len).map { it.uci }
-            update { it.copy(playedLine = WhyLine.sanLine(fen, listOf(move.uci) + rest)) }
+            val rest = ShowLine.plan(afterFen, after.pv, ShowLine.isMating(after.score, q.board.turn.opponent()), len).map { it.uci }
+            update { it.copy(playedLine = ShowLine.sanLine(fen, listOf(move.uci) + rest), playedMoves = rest) }
             // The grade: the same judgement the review makes, between the position the move was made in and the one it led to.
             val before = searchPosition(fen, depth, ms)?.copy(bestMove = q.expected) ?: return@launch
             val (tree, id) = wrklabs.chess.model.GameTree.create(fen).addMove(wrklabs.chess.model.ROOT_ID, move.uci) ?: return@launch
@@ -222,7 +224,7 @@ class PuzzleViewModel(
     }
 
     /** What followed the wrong move: it is played, then the opponent's best reply to it, as far as the line explains itself. */
-    fun showWhy() = playOut(LineOn.Played)
+    fun showLine() = playOut(LineOn.Played)
 
     /** The puzzle's own line, played out from the position the wrong move was made in. */
     fun showBestLine() = playOut(LineOn.Best)
@@ -233,10 +235,10 @@ class PuzzleViewModel(
         if (q.status != PuzzleStatus.Wrong) return
         val before = ChessBoard.fromFen(q.beforeFen ?: return)
         val start = if (on == LineOn.Best) before else before.makeMove(wrong)
-        _state.value = q.copy(board = start, whyStarted = true, whyText = null, lineOn = on, lastMove = if (on == LineOn.Played) wrong.from to wrong.to else null, selectedSquare = null)
+        _state.value = q.copy(board = start, lineStarted = true, lineNote = null, lineOn = on, lastMove = if (on == LineOn.Played) wrong.from to wrong.to else null, selectedSquare = null)
         if (on == LineOn.Played) SoundPlayer.playMove()
-        whyJob?.cancel()
-        whyJob = viewModelScope.launch {
+        lineJob?.cancel()
+        lineJob = viewModelScope.launch {
             fun update(change: (PuzzleState.Question) -> PuzzleState.Question) {
                 val now = _state.value as? PuzzleState.Question
                 if (now != null && now.card.puzzle.id == q.card.puzzle.id && now.lineOn == on) _state.value = change(now)
@@ -247,14 +249,17 @@ class PuzzleViewModel(
                 var b = before
                 q.card.puzzle.moves.drop(q.step).take(len).mapNotNull { uci -> b.legalMoves().find { it.uci == uci }?.also { b = b.makeMove(it) } }
             } else {
+                // The moves the card already shows; a search only if they are not worked out yet.
                 val startFen = start.toFen()
-                val position = searchPosition(startFen, WhyLine.depthFor(len, JUDGE_DEPTH), WhyLine.msFor(len, JUDGE_MS))
-                if (position == null) { update { it.copy(whyText = "The engine had nothing to add here.") }; return@launch }
-                WhyLine.plan(startFen, position.pv, WhyLine.isMating(position.score, before.turn.opponent()), len)
+                ShowLine.moves(startFen, q.playedMoves.ifEmpty {
+                    val position = searchPosition(startFen, ShowLine.depthFor(len, JUDGE_DEPTH), ShowLine.msFor(len, JUDGE_MS))
+                    if (position == null) { update { it.copy(lineNote = "The engine had nothing to add here.") }; return@launch }
+                    ShowLine.plan(startFen, position.pv, ShowLine.isMating(position.score, before.turn.opponent()), len).map { it.uci }
+                })
             }
             var board = start
             for ((i, move) in moves.withIndex()) {
-                delay(if (i == 0) 500 else WhyLine.PLY_MS)
+                delay(if (i == 0) 500 else ShowLine.PLY_MS)
                 if ((_state.value as? PuzzleState.Question)?.lineOn != on) return@launch
                 board = board.makeMove(move)
                 SoundPlayer.playMove()
@@ -266,7 +271,7 @@ class PuzzleViewModel(
 
     fun retry() {
         replyJob?.cancel()
-        whyJob?.cancel()
+        lineJob?.cancel()
         explainJob?.cancel()
         val q = _state.value as? PuzzleState.Question ?: return
         _state.value = (start(q.card) ?: return).copy(failed = q.failed)
@@ -274,7 +279,7 @@ class PuzzleViewModel(
 
     fun next() {
         replyJob?.cancel()
-        whyJob?.cancel()
+        lineJob?.cancel()
         explainJob?.cancel()
         index++
         show()

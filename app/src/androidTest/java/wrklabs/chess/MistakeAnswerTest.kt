@@ -59,7 +59,7 @@ class MistakeAnswerTest {
         assertEquals(LineOn.Best, question()!!.lineOn)
         // The board is back at the position the answer was asked in, before the line starts.
         assertEquals(card.fen.substringBefore(' '), question()!!.board.toFen().substringBefore(' '))
-        rule.runOnIdle { vm!!.showWhy() }
+        rule.runOnIdle { vm!!.showLine() }
         assertEquals(LineOn.Played, question()!!.lineOn)
     }
 

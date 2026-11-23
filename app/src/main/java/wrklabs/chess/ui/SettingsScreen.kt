@@ -56,9 +56,9 @@ fun SettingsScreen(settings: AppSettings) {
             Group("Games") {
                 Toggle("Review a game when it opens", settings.autoReview) { v -> store.update { copy(autoReview = v) } }
                 Spacer(Modifier.height(10.dp))
-                Text("Moves \"Show why\" and the best line play", style = MaterialTheme.typography.bodyLarge, color = c.text)
-                Text("Counting both sides. A line that ends on a capture goes on through the recaptures.", style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
-                Segmented(WhyLine.OPTIONS.map { it to "$it" }, settings.lineLength, { n -> store.update { copy(lineLength = n) } }, Modifier.fillMaxWidth())
+                Text("Length of a line", style = MaterialTheme.typography.bodyLarge, color = c.text)
+                Text("How many moves the move card's lines play, counting both sides. A line that ends on a capture goes on through the recaptures.", style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+                Segmented(ShowLine.OPTIONS.map { it to "$it" }, settings.lineLength, { n -> store.update { copy(lineLength = n) } }, Modifier.fillMaxWidth())
             }
 
             Group("Play") {

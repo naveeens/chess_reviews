@@ -123,7 +123,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
                 HumanRows(s.human?.takeIf { it.fen == s.currentNode.fen }, onNext = { uci -> vm.playLine(listOf(uci)) }, onInstead = vm::playInstead)
             } else if (settings.analysisEngine) {
                 // The engine's two best lines: a tap anywhere on a row plays its first move.
-                EngineRows(s.lines, s.currentNode.fen, engineStatus, why = if (s.whyFrom != null) s.whyText else if (s.thinking) "The engine is replying…" else null) { uci -> vm.playLine(listOf(uci)) }
+                EngineRows(s.lines, s.currentNode.fen, engineStatus, note = if (s.lineFrom != null) s.lineNote else if (s.thinking) "The engine is replying…" else null) { uci -> vm.playLine(listOf(uci)) }
             } else Text("The engine is off. Turn it on in Analysis options.", style = MaterialTheme.typography.bodyMedium, color = c.muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             }
         }
@@ -294,7 +294,7 @@ private fun HumanRow(label: String, moves: List<HumanChoice>, highlight: String?
 
 /** The engine's best two lines, each a row that plays its first move when tapped. */
 @Composable
-private fun EngineRows(lines: List<EngineLine>, fen: String, status: wrklabs.chess.engine.EngineStatus, why: String?, onPlay: (String) -> Unit) {
+private fun EngineRows(lines: List<EngineLine>, fen: String, status: wrklabs.chess.engine.EngineStatus, note: String?, onPlay: (String) -> Unit) {
     val c = Palette.colors
     Column(Modifier.fillMaxWidth().heightIn(min = BLOCK_HEIGHT).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (status is wrklabs.chess.engine.EngineStatus.Error) {
@@ -307,13 +307,13 @@ private fun EngineRows(lines: List<EngineLine>, fen: String, status: wrklabs.che
             val line = lines.getOrNull(i)
             Row(
                 Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).background(c.card)
-                    .then(if (why == null && line?.pv?.firstOrNull() != null) Modifier.clickable { onPlay(line.pv.first()) } else Modifier)
+                    .then(if (note == null && line?.pv?.firstOrNull() != null) Modifier.clickable { onPlay(line.pv.first()) } else Modifier)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (why != null) {
-                    // While "Show why" plays its line the engine is paused: its words take the first row.
-                    if (i == 0) Text(why, style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (note != null) {
+                    // While "Show line" plays its line the engine is paused: its words take the first row.
+                    if (i == 0) Text(note, style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 } else if (line == null) {
                     Text(if (i == 0) (if (status is wrklabs.chess.engine.EngineStatus.Ready) "Thinking…" else "Starting the engine…") else "", style = MaterialTheme.typography.bodyMedium, color = c.muted)
                 } else {

@@ -43,8 +43,8 @@ data class AppSettings(
     val showHumanMoves: Boolean = true,
     /** Under the move strip on the analysis board: what people play (true), or the engine's lines (false). */
     val peopleLines: Boolean = false,
-    /** How many moves "Show why" and the best line play out. */
-    val lineLength: Int = wrklabs.chess.ui.WhyLine.DEFAULT,
+    /** How many moves "Show line" and the best line play out. */
+    val lineLength: Int = wrklabs.chess.ui.ShowLine.DEFAULT,
     /** In a game against Maia, the engine looks at the positions as they come, so the review is ready when it ends. */
     val analyseWhilePlaying: Boolean = true,
     /** In a game against Maia, a move that gives the game away is checked with the engine before it is played. */
@@ -94,7 +94,7 @@ class SettingsStore(context: Context) {
             peopleLines = prefs.getBoolean("peopleLines", d.peopleLines),
             analyseWhilePlaying = prefs.getBoolean("analyseWhilePlaying", d.analyseWhilePlaying),
             playEvalBar = prefs.getBoolean("playEvalBar", d.playEvalBar),
-            lineLength = prefs.getInt("lineLength", d.lineLength).coerceIn(wrklabs.chess.ui.WhyLine.OPTIONS.first(), wrklabs.chess.ui.WhyLine.OPTIONS.last()),
+            lineLength = prefs.getInt("lineLength", d.lineLength).coerceIn(wrklabs.chess.ui.ShowLine.OPTIONS.first(), wrklabs.chess.ui.ShowLine.OPTIONS.last()),
         )
     }
 

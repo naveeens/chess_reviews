@@ -40,7 +40,7 @@ class PuzzleAnswerTest {
         rule.runOnIdle { vm!!.showBestLine() }
         assertEquals(LineOn.Best, question()!!.lineOn)
         assertEquals(w.beforeFen!!.substringBefore(' '), question()!!.board.toFen().substringBefore(' '))
-        rule.runOnIdle { vm!!.showWhy() }
+        rule.runOnIdle { vm!!.showLine() }
         assertEquals(LineOn.Played, question()!!.lineOn)
     }
 }

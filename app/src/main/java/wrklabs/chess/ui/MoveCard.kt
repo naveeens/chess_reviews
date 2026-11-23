@@ -25,6 +25,9 @@ import wrklabs.chess.classifier.MoveClass
 import wrklabs.chess.ui.theme.Mono
 import wrklabs.chess.ui.theme.Palette
 
+/** The title of the card's better line: "Best · Nf3", or just "Best" while the move is not known. */
+fun bestTitle(san: String?) = if (san.isNullOrEmpty()) "Best" else "Best · $san"
+
 /** One of the card's two lines to look at: what it is called, a word on the right, and the line itself as text. */
 data class LineChoice(val title: String, val trailing: String, val line: String?, val on: Boolean = false)
 

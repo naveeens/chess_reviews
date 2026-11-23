@@ -59,11 +59,11 @@ data class AnalysisUiState(
     val grades: Map<String, MoveClass> = emptyMap(),
     /** The last evaluation, kept while the engine works on the new position so the bar doesn't flash to 0.0. */
     val staleScore: Score? = null,
-    /** Moves the engine added to show something ("Show why"): taken away again once you leave them. */
+    /** Moves the engine added to show something ("Show line"): taken away again once you leave them. */
     val engineIds: Set<String> = emptySet(),
-    /** "Show why": the move being explained, and what the engine's line came to (null while it plays out). */
-    val whyFrom: String? = null,
-    val whyText: String? = null,
+    /** "Show line": the move being explained, and what the engine's line came to (null while it plays out). */
+    val lineFrom: String? = null,
+    val lineNote: String? = null,
     /** "Opponent replies": the engine is working out its answer to your move. */
     val thinking: Boolean = false,
     /** What players of a rating do in the position on the board, and how often they play the move that led to it (Maia). */
@@ -112,7 +112,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
     val engineStatus = engine.status
 
     private var liveJob: Job? = null
-    private var whyJob: Job? = null
+    private var lineJob: Job? = null
     private var replyJob: Job? = null
     private var active = true
     private var humanJob: Job? = null
@@ -160,7 +160,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
             else -> null
         }
         val info = GameInfo("pgn", "pgn", parsed.white, parsed.black, parsed.whiteElo, parsed.blackElo, parsed.result, "", System.currentTimeMillis(), color, pgn)
-        replyJob?.cancel(); whyJob?.cancel(); _state.value = AnalysisUiState(info = info, tree = tree, orientation = color ?: PieceColor.WHITE)
+        replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState(info = info, tree = tree, orientation = color ?: PieceColor.WHITE)
         goTo(tree, id, quiet = true)
         return true
     }
@@ -174,7 +174,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
             tree = t
             id = n
         }
-        replyJob?.cancel(); whyJob?.cancel(); _state.value = AnalysisUiState(info = info, tree = tree, orientation = orientation)
+        replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState(info = info, tree = tree, orientation = orientation)
         goTo(tree, id, quiet = true)
     }
 
@@ -188,7 +188,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
         val kings = (0 until 64).mapNotNull { board.getPiece(Square.fromIndex(it)) }.filter { it.type == PieceType.KING }
         if (kings.count { it.color == PieceColor.WHITE } != 1 || kings.count { it.color == PieceColor.BLACK } != 1) return false
         val tree = GameTree.create(board.toFen())
-        replyJob?.cancel(); whyJob?.cancel(); _state.value = AnalysisUiState(tree = tree, orientation = orientation)
+        replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState(tree = tree, orientation = orientation)
         goTo(tree, ROOT_ID, quiet = true)
         return true
     }
@@ -220,7 +220,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun reset() {
-        replyJob?.cancel(); whyJob?.cancel(); _state.value = AnalysisUiState()
+        replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState()
         goTo(_state.value.tree, ROOT_ID, quiet = true)
     }
 
@@ -231,7 +231,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
 
     private fun live() {
         liveJob?.cancel()
-        if (!active || !settings.value.analysisEngine || _state.value.whyFrom != null || _state.value.thinking) return
+        if (!active || !settings.value.analysisEngine || _state.value.lineFrom != null || _state.value.thinking) return
         val fen = _state.value.currentNode.fen
         val board = ChessBoard.fromFen(fen)
         if (board.isCheckmate() || board.isStalemate()) {
@@ -378,7 +378,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
 
     /** A move of yours from one of the engine's lines makes that line your own. */
     private fun takeOver(tree: GameTree, id: String) {
-        _state.update { it.copy(engineIds = it.engineIds - pathTo(tree, id).toSet(), whyFrom = null, whyText = null) }
+        _state.update { it.copy(engineIds = it.engineIds - pathTo(tree, id).toSet(), lineFrom = null, lineNote = null) }
     }
 
     /** The sound of the move that led to `node`: on the way forward, on the way back, and for a move you play. */
@@ -398,7 +398,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
 
     fun select(nodeId: String) = goTo(_state.value.tree, nodeId)
 
-    private fun goTo(tree: GameTree, nodeId: String, quiet: Boolean = false, keepWhy: Boolean = false, fromReply: Boolean = false) {
+    private fun goTo(tree: GameTree, nodeId: String, quiet: Boolean = false, keepLine: Boolean = false, fromReply: Boolean = false) {
         // Going anywhere else drops a reply that is still being worked out.
         if (!fromReply) replyJob?.cancel()
         // The moves the engine added are taken away once you leave them; yours stay.
@@ -410,8 +410,8 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 tree = kept, currentNodeId = nodeId, selectedSquare = null, thinking = false,
                 engineIds = it.engineIds.filter { id -> id in kept.nodes }.toSet(),
-                whyFrom = if (keepWhy || nodeId in it.engineIds) it.whyFrom else null,
-                whyText = if (keepWhy || nodeId in it.engineIds) it.whyText else null,
+                lineFrom = if (keepLine || nodeId in it.engineIds) it.lineFrom else null,
+                lineNote = if (keepLine || nodeId in it.engineIds) it.lineNote else null,
                 staleScore = if (prev == nodeId) it.staleScore else (it.lines.firstOrNull()?.score ?: it.staleScore),
                 lines = if (prev == nodeId) it.lines else emptyList(), threat = if (prev == nodeId) it.threat else null, liveDepth = 0,
                 opening = book?.openingOf(path),
@@ -420,7 +420,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
         if (!quiet && nodeId != prev) sound(node)
         loadHuman()
         // While a line is being shown the engine is left alone: the line is what is being looked at.
-        if (_state.value.whyFrom == null) live()
+        if (_state.value.lineFrom == null) live()
     }
 
     /** The rating of whoever is to move in [turn]'s position: the game's, when it has one, else the default. */

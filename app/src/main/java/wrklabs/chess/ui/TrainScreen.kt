@@ -109,8 +109,8 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                     }
                 }
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                val arrows = remember(q.status, q.bestShown, q.whyStarted, card.bestUci) {
-                    if (!q.playOn && ((q.status == CardAnswerStatus.Wrong && !q.whyStarted) || (q.status == CardAnswerStatus.Better && q.bestShown)) && card.bestUci.length >= 4) {
+                val arrows = remember(q.status, q.bestShown, q.lineStarted, card.bestUci) {
+                    if (!q.playOn && ((q.status == CardAnswerStatus.Wrong && !q.lineStarted) || (q.status == CardAnswerStatus.Better && q.bestShown)) && card.bestUci.length >= 4) {
                         listOf(EngineArrow(Square.fromName(card.bestUci.substring(0, 2)), Square.fromName(card.bestUci.substring(2, 4)), c.win))
                     } else emptyList()
                 }
@@ -125,8 +125,8 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                     coordinates = settings.coordinates,
                     showLegalMoves = settings.showLegalMoves,
                     lastMove = q.lastMove,
-                    // What the answer was: its class on the square it went to, until the line of "Show why" moves the pieces.
-                    badge = q.grade?.takeIf { !q.playOn && q.status in setOf(CardAnswerStatus.Correct, CardAnswerStatus.Better, CardAnswerStatus.Wrong) && !q.whyStarted }?.let { cls -> q.userPlayedMove?.let { it.to to cls } },
+                    // What the answer was: its class on the square it went to, until the line of "Show line" moves the pieces.
+                    badge = q.grade?.takeIf { !q.playOn && q.status in setOf(CardAnswerStatus.Correct, CardAnswerStatus.Better, CardAnswerStatus.Wrong) && !q.lineStarted }?.let { cls -> q.userPlayedMove?.let { it.to to cls } },
                     highlightLastMove = q.lastMove != null,
                     onSquareClick = vm::onSquareClick,
                     onMove = vm::onMove,
@@ -164,12 +164,12 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                             san = q.userPlayedMove?.san?.ifEmpty { null } ?: card.playedSan,
                             cls = q.grade,
                             lostPercent = (q.loss * 100).toInt().takeIf { it >= 1 },
-                            note = q.whyText ?: "You'll see it again today.",
-                            best = q.bestLine?.let { LineChoice("Best", evalLabel(q.bestScore), it, on = q.lineOn == LineOn.Best) },
+                            note = q.lineNote ?: "You'll see it again today.",
+                            best = q.bestLine?.let { LineChoice(bestTitle(q.bestSan), evalLabel(q.bestScore), it, on = q.lineOn == LineOn.Best) },
                             bestPending = q.bestLine == null,
                             played = LineChoice("Played", "", q.playedLine, on = q.lineOn == LineOn.Played),
                             onBest = vm::showBestLine,
-                            onPlayed = vm::showWhy,
+                            onPlayed = vm::showLine,
                         )
                     }
                     if (q.status == CardAnswerStatus.Correct || q.status == CardAnswerStatus.Wrong) NoteBox(card.id)
@@ -233,8 +233,8 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
                 }
             }
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-            val arrows = remember(q.status, q.step, q.whyStarted) {
-                if (q.status == PuzzleStatus.Wrong && !q.whyStarted && q.expected.length >= 4) {
+            val arrows = remember(q.status, q.step, q.lineStarted) {
+                if (q.status == PuzzleStatus.Wrong && !q.lineStarted && q.expected.length >= 4) {
                     listOf(EngineArrow(Square.fromName(q.expected.substring(0, 2)), Square.fromName(q.expected.substring(2, 4)), c.win))
                 } else emptyList()
             }
@@ -276,12 +276,12 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
                         san = q.wrongMove?.san?.ifEmpty { null },
                         cls = q.grade,
                         lostPercent = (q.loss * 100).toInt().takeIf { it >= 1 },
-                        note = q.whyText ?: "You'll see it again today.",
-                        best = LineChoice("Best", "", q.bestLine, on = q.lineOn == LineOn.Best),
+                        note = q.lineNote ?: "You'll see it again today.",
+                        best = LineChoice(bestTitle(q.bestSan), "", q.bestLine, on = q.lineOn == LineOn.Best),
                         bestPending = false,
                         played = LineChoice("Played", "", q.playedLine, on = q.lineOn == LineOn.Played),
                         onBest = vm::showBestLine,
-                        onPlayed = vm::showWhy,
+                        onPlayed = vm::showLine,
                     )
                 }
                 if (q.status != PuzzleStatus.Playing) NoteBox(wrklabs.chess.db.PuzzleRepository.cardId(puzzle.id))
@@ -415,7 +415,7 @@ private fun VerdictLine(v: PlayVerdict, onToggle: () -> Unit) {
         }
         if (v.open) MoveCardView(
             atStart = false, san = v.move.san, cls = grade, lostPercent = lost.takeIf { it >= 1 }, note = null,
-            best = LineChoice("Best", evalLabel(v.bestScore), v.bestLine),
+            best = LineChoice(bestTitle(v.bestSan), evalLabel(v.bestScore), v.bestLine),
             bestPending = v.bestLine == null,
             played = if (lost >= 1) LineChoice("Played", "", v.playedLine) else null,
             onBest = null, onPlayed = {},

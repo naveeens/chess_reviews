@@ -65,17 +65,20 @@ data class ReviewUiState(
     /** The engine's best moves in the position before the move on the card, and which position that was. */
     val candidates: List<Candidate> = emptyList(),
     val candidatesFor: String? = null,
-    /** "Show why": the game move being explained, and what the engine's reply to it comes to (null while it plays out). */
-    val whyFrom: String? = null,
-    val whyText: String? = null,
-    /** The line that follows a move that went wrong, as text, and the move it is for. Worked out ahead of "Show why", which plays it. */
+    /** "Show line": the game move being explained, and what the engine's reply to it comes to (null while it plays out). */
+    val lineFrom: String? = null,
+    val lineNote: String? = null,
+    /** The line that follows the move on the card, as text, and the move it is for. Worked out ahead of "Show line", which plays it. */
     val playedLine: String? = null,
     val playedLineFor: String? = null,
+    /** The moves behind [playedLine] after the move itself, and the score they come to, so "Show line" plays what the card says. */
+    val playedMoves: List<String> = emptyList(),
+    val playedScore: Score? = null,
     /** The engine's move shown in place of the one played; null while the game's own move is shown. */
     val bestNodeId: String? = null,
     /** The move the engine's move on show stands in for. */
     val bestOf: String? = null,
-    /** Moves the engine added to show something (its move on the card, the "Show why" line): taken away again once you leave them. */
+    /** Moves the engine added to show something (its move on the card, the "Show line" line): taken away again once you leave them. */
     val engineIds: Set<String> = emptySet(),
     /** The engine is working out the opponent's reply to a move of yours. */
     val thinking: Boolean = false,
@@ -99,15 +102,15 @@ data class ReviewUiState(
     /** On a line of your own, off the game: Resume goes back. */
     val onBranch: Boolean get() = currentNodeId !in gameIds && !showingBest
 
-    /** Resume has somewhere to go: a variation of yours, the line "Show why" is playing, or the engine's best line. */
-    val canResume: Boolean get() = onBranch || whyFrom != null || showingBest
+    /** Resume has somewhere to go: a variation of yours, the line "Show line" is playing, or the engine's best line. */
+    val canResume: Boolean get() = onBranch || lineFrom != null || showingBest
 
     /** Where Resume goes: the game position the line being looked at began from. */
     val resumeTo: String?
         get() {
             if (showingBest) bestOf?.takeIf { it in gameIds }?.let { return it }
-            whyFrom?.takeIf { it in gameIds }?.let { return it }
-            var n: MoveNode? = whyFrom?.let { tree.nodes[it] } ?: currentNode
+            lineFrom?.takeIf { it in gameIds }?.let { return it }
+            var n: MoveNode? = lineFrom?.let { tree.nodes[it] } ?: currentNode
             while (n != null && n.id !in gameIds) n = n.parentId?.let { tree.nodes[it] }
             return n?.id
         }
@@ -118,9 +121,9 @@ data class ReviewUiState(
     /** The move of the game that the card is about: the played one, also while its better alternative or a variation is on the board. */
     val playedNode: MoveNode
         get() = when {
-            whyFrom != null -> tree.nodes[whyFrom] ?: currentNode
+            lineFrom != null -> tree.nodes[lineFrom] ?: currentNode
             showingBest -> bestOf?.let { tree.nodes[it] } ?: currentNode
-            onBranch -> whyFrom?.let { tree.nodes[it] } ?: currentNode
+            onBranch -> lineFrom?.let { tree.nodes[it] } ?: currentNode
             else -> currentNode
         }
     val playedReview: MoveReview? get() = report?.moves?.get(playedNode.id) ?: grades[playedNode.id]
@@ -159,8 +162,8 @@ data class ReviewUiState(
     val score: Score?
         get() {
             if (isCheckmate) return checkmatedScore(matedColor ?: PieceColor.WHITE)
-            // Until the engine's line for "Show why" arrives, the review's own score for the move stands in.
-            if (whyFrom != null) (lines.firstOrNull()?.score ?: staleScore)?.let { return it }
+            // Until the engine's line for "Show line" arrives, the review's own score for the move stands in.
+            if (lineFrom != null) (lines.firstOrNull()?.score ?: staleScore)?.let { return it }
             if (onBranch) return lines.firstOrNull()?.score ?: staleScore
             val review = playedReview
             if (showingBest && review != null) {
@@ -212,7 +215,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     private var liveJob: Job? = null
     private var reviewJob: Job? = null
     private var replyJob: Job? = null
-    private var whyJob: Job? = null
+    private var lineJob: Job? = null
     private val candidateCache = mutableMapOf<String, List<Candidate>>()
     /** What the engine said about positions off the game, by FEN, for grading the move after them. */
     private val evalCache = mutableMapOf<String, ReviewedPosition>()
@@ -267,7 +270,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         reviewJob?.cancel()
         liveJob?.cancel()
         replyJob?.cancel()
-        whyJob?.cancel()
+        lineJob?.cancel()
         _state.update { it.copy(lines = emptyList(), reviewing = false, thinking = false) }
     }
 
@@ -376,21 +379,21 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(grades = it.grades + (nodeId to review)) }
     }
 
-    /** For a move that went wrong: how the game went on from it, so the card can say it before "Show why" plays it. */
+    /** For the move on the card: how the game goes on from it, so the card can say it before "Show line" plays it. */
     private suspend fun loadPlayedLine() {
         val s = _state.value
         val review = s.playedReview ?: return
-        if (review.cls !in setOf(MoveClass.MISTAKE, MoveClass.MISS, MoveClass.BLUNDER)) return
+        if (!hasLine(review.cls)) return
         val node = s.playedNode
         if (s.playedLineFor == node.id) return
         val parent = node.parentId?.let { s.tree.nodes[it] } ?: return
         val uci = node.uci ?: return
         val cfg = settings.value
-        val pos = service.position(node.fen, WhyLine.depthFor(cfg.lineLength), WhyLine.msFor(cfg.lineLength, WHY_MS))
+        val pos = service.position(node.fen, ShowLine.depthFor(cfg.lineLength), ShowLine.msFor(cfg.lineLength, WHY_MS))
         if (pos.pv.isEmpty()) return
-        val after = WhyLine.plan(node.fen, pos.pv, plies = cfg.lineLength).map { it.uci }
-        val text = WhyLine.sanLine(parent.fen, listOf(uci) + after)
-        _state.update { if (it.playedNode.id == node.id) it.copy(playedLine = text, playedLineFor = node.id) else it }
+        val after = ShowLine.plan(node.fen, pos.pv, ShowLine.isMating(pos.score, replier(node)), cfg.lineLength).map { it.uci }
+        val text = ShowLine.sanLine(parent.fen, listOf(uci) + after)
+        _state.update { if (it.playedNode.id == node.id) it.copy(playedLine = text, playedLineFor = node.id, playedMoves = after, playedScore = pos.score) else it }
     }
 
     /** The engine's best three in the position the move on the card was played from. */
@@ -404,7 +407,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         val fen = s.tree.nodes[parentId]?.fen ?: return
         val cfg = settings.value
         val result = engine.analyze(
-            AnalyzeRequest(fen = fen, multiPv = 2, depth = WhyLine.depthFor(cfg.lineLength), movetime = WhyLine.msFor(cfg.lineLength, CANDIDATE_MS)),
+            AnalyzeRequest(fen = fen, multiPv = 2, depth = ShowLine.depthFor(cfg.lineLength), movetime = ShowLine.msFor(cfg.lineLength, CANDIDATE_MS)),
         )
         val found = result?.lines.orEmpty().mapNotNull { line ->
             val uci = line.pv.firstOrNull() ?: return@mapNotNull null
@@ -434,7 +437,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
      * (`switchTab = false` for scrubbing the graph, which has to stay under the finger). Your own variations stay;
      * the moves the engine added are taken away once you leave them. The engine's pending reply is cancelled unless it is the reply being played.
      */
-    private fun goTo(nodeId: String, quiet: Boolean = false, tree: GameTree = _state.value.tree, fromReply: Boolean = false, keepWhy: Boolean = false, keepBest: Boolean = false) {
+    private fun goTo(nodeId: String, quiet: Boolean = false, tree: GameTree = _state.value.tree, fromReply: Boolean = false, keepLine: Boolean = false, keepBest: Boolean = false) {
         val ids = _state.value.gameIds
         val t = withoutEngine(tree, _state.value.engineIds, nodeId)
         val node = t.nodes[nodeId] ?: return
@@ -446,8 +449,8 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
                 tree = t, currentNodeId = nodeId, selectedSquare = null, lines = if (prev == nodeId) it.lines else emptyList(),
                 engineIds = it.engineIds.filter { id -> id in t.nodes }.toSet(),
                 bestNodeId = if (keepBest || nodeId == it.bestNodeId) nodeId else null,
-                whyFrom = if (keepWhy || nodeId in it.engineIds) it.whyFrom else null,
-                whyText = if (keepWhy || nodeId in it.engineIds) it.whyText else null,
+                lineFrom = if (keepLine || nodeId in it.engineIds) it.lineFrom else null,
+                lineNote = if (keepLine || nodeId in it.engineIds) it.lineNote else null,
                 staleScore = if (nodeId in ids) null else (it.lines.firstOrNull()?.score ?: it.score ?: it.staleScore),
                 thinking = if (fromReply) it.thinking else false,
                 opening = book?.openingOf(path),
@@ -455,7 +458,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!quiet && nodeId != prev) sound(node)
         // While a line is being shown the engine is left alone: the line is what is being looked at.
-        if (_state.value.whyFrom == null) refresh()
+        if (_state.value.lineFrom == null) refresh()
     }
 
     fun select(nodeId: String) = goTo(nodeId)
@@ -501,7 +504,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     fun showCandidate(uci: String) {
         val s = _state.value
         // From a line being shown, back to the move first.
-        if (s.whyFrom != null) { goTo(s.whyFrom); showCandidate(uci); return }
+        if (s.lineFrom != null) { goTo(s.lineFrom); showCandidate(uci); return }
         val played = s.playedNode
         val parent = played.parentId ?: return
         // The move you played, or the one already on show: back to it.
@@ -517,19 +520,19 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         playOn(s, played, parent, id, uci)
     }
 
-    /** The rest of the engine's line for the move on show, as far as "Show why" would play it, one move at a time. */
+    /** The rest of the engine's line for the move on show, as far as "Show line" would play it, one move at a time. */
     private fun playOn(s: ReviewUiState, played: MoveNode, parent: String, first: String, uci: String) {
         val cand = s.candidates.firstOrNull { it.uci == uci } ?: return
         val fen = s.tree.nodes[parent]?.fen ?: return
         if (cand.pv.firstOrNull() != uci) return
         val mover = if (played.ply % 2 == 1) PieceColor.WHITE else PieceColor.BLACK
         val mating = (cand.score as? Score.Mate)?.let { it.value != 0 && ((mover == PieceColor.WHITE) == (it.value > 0)) } == true
-        val plan = WhyLine.plan(fen, cand.pv, mating, settings.value.lineLength).map { it.uci }.drop(1)
-        whyJob?.cancel()
-        whyJob = viewModelScope.launch {
+        val plan = ShowLine.plan(fen, cand.pv, mating, settings.value.lineLength).map { it.uci }.drop(1)
+        lineJob?.cancel()
+        lineJob = viewModelScope.launch {
             var last = first
             for (move in plan) {
-                delay(WhyLine.PLY_MS)
+                delay(ShowLine.PLY_MS)
                 val st = _state.value
                 if (st.bestNodeId != last || st.currentNodeId != last) return@launch   // you moved on
                 val (t, n) = st.tree.addMove(last, move) ?: break
@@ -554,42 +557,54 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ── Show why ──
+    /** Whether the card shows the line that follows a move: every graded move but theory, where the opening's name says more. */
+    fun hasLine(cls: MoveClass) = cls != MoveClass.BOOK
+
+    /** Who replies to [node]'s move: the side to move after it. */
+    private fun replier(node: MoveNode) = if (node.ply % 2 == 1) PieceColor.BLACK else PieceColor.WHITE
+
+    // ── Show line ──
 
     /**
      * Plays the opponent's best reply to the move on the card, one move at a time, as far as it explains itself: through
      * the whole run of captures once one starts (a fork's check and forced reply come first), a checkmate, or the limit.
      */
-    fun showWhy() {
+    fun showLine() {
         val s = _state.value
         if (s.reviewing || s.thinking) return
-        val played = (s.whyFrom ?: s.playedNode.id).let { s.tree.nodes[it] } ?: return
+        val played = (s.lineFrom ?: s.playedNode.id).let { s.tree.nodes[it] } ?: return
         val start = played
-        whyJob?.cancel()
+        lineJob?.cancel()
         liveJob?.cancel()
         replyJob?.cancel()
         goTo(start.id)
-        _state.update { it.copy(whyFrom = played.id, whyText = null) }
+        _state.update { it.copy(lineFrom = played.id, lineNote = null) }
         val fen = start.fen
-        whyJob = viewModelScope.launch {
-            val line = service.position(fen, WhyLine.depthFor(settings.value.lineLength), WhyLine.msFor(settings.value.lineLength, WHY_MS)).takeIf { it.pv.isNotEmpty() }
-            if (line == null) {
-                _state.update { if (it.whyFrom == played.id) it.copy(whyText = "The engine had nothing to add here.") else it }
-                return@launch
+        // The moves the card already shows, so the board plays what it says; a search only if they are not worked out yet.
+        val stored = s.playedMoves.takeIf { s.playedLineFor == played.id && it.isNotEmpty() }
+        lineJob = viewModelScope.launch {
+            val plan = if (stored != null) {
+                s.playedScore?.let { score -> _state.update { if (it.lineFrom == played.id) it.copy(staleScore = score) else it } }
+                stored
+            } else {
+                val len = settings.value.lineLength
+                val line = service.position(fen, ShowLine.depthFor(len), ShowLine.msFor(len, WHY_MS)).takeIf { it.pv.isNotEmpty() }
+                if (line == null) {
+                    _state.update { if (it.lineFrom == played.id) it.copy(lineNote = "The engine had nothing to add here.") else it }
+                    return@launch
+                }
+                _state.update { if (it.lineFrom == played.id) it.copy(staleScore = line.score) else it }
+                ShowLine.plan(fen, line.pv, ShowLine.isMating(line.score, replier(played)), len).map { it.uci }
             }
-            _state.update { if (it.whyFrom == played.id) it.copy(staleScore = line.score) else it }
-
-            // Which of the engine's moves to play.
-            val plan = WhyLine.plan(fen, line.pv, plies = settings.value.lineLength).map { it.uci }
 
             for ((i, uci) in plan.withIndex()) {
-                delay(if (i == 0) 500 else WhyLine.PLY_MS)
+                delay(if (i == 0) 500 else ShowLine.PLY_MS)
                 val st = _state.value
-                if (st.whyFrom != played.id) return@launch   // you moved on
+                if (st.lineFrom != played.id) return@launch   // you moved on
                 val (t, n) = st.tree.addMove(st.currentNodeId, uci) ?: break
                 // The line is the engine's, unless the move is one of yours that was already there.
                 if (n !in st.tree.nodes) _state.update { it.copy(engineIds = it.engineIds + n) }
-                goTo(n, tree = t, keepWhy = true)
+                goTo(n, tree = t, keepLine = true)
             }
 
         }
@@ -643,7 +658,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         if (s.reviewing || s.thinking) return
         val board = s.board
         val promo = promotion ?: if (board.getPiece(from)?.type == PieceType.PAWN && (to.rank == 7 || to.rank == 0)) PieceType.QUEEN else null
-        if (s.whyFrom != null) _state.update { it.copy(whyFrom = null, whyText = null) }
+        if (s.lineFrom != null) _state.update { it.copy(lineFrom = null, lineNote = null) }
         val (tree, id) = s.tree.addMove(s.currentNodeId, "${from.name}${to.name}${promo?.char ?: ""}") ?: return
         val isGameMove = id in s.gameIds
         // A move of yours from one of the engine's lines makes that line your own.
@@ -664,7 +679,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         val ids = s.gameIds
         val t = GameTree(s.tree.nodes.filterKeys { it in ids }.mapValues { (_, n) -> n.copy(children = n.children.filter { it in ids }) })
         val here = if (s.currentNodeId in ids) s.currentNodeId else s.resumeTo ?: ROOT_ID
-        _state.update { it.copy(tree = t, engineIds = emptySet(), bestNodeId = null, bestOf = null, whyFrom = null, whyText = null, grades = emptyMap()) }
+        _state.update { it.copy(tree = t, engineIds = emptySet(), bestNodeId = null, bestOf = null, lineFrom = null, lineNote = null, grades = emptyMap()) }
         goTo(here, tree = t)
     }
 
@@ -738,7 +753,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         /** The most time the engine gets for the moves on the card. */
         const val CANDIDATE_MS = 700L
 
-        /** The engine's time for the reply "Show why" plays out, and the most it plays (plies: single moves of either side). */
+        /** The engine's time for the reply "Show line" plays out, and the most it plays (plies: single moves of either side). */
         const val WHY_MS = 800L
     }
 }
