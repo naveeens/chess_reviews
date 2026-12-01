@@ -72,7 +72,7 @@ fun ColumnScope.OpeningsSection(settings: AppSettings, chrome: LessonChrome? = n
         lessons == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Palette.colors.brand) }
         reviewing -> LineReview(lessons.orEmpty(), due.orEmpty(), settings) { reviewing = false }
         entry != null -> LessonViewer(entry, settings, chrome)
-        else -> LessonList(lessons.orEmpty(), due.orEmpty().count { parseLineCardId(it.id) != null }, { open = it.key }, { reviewing = true }, { reload++ })
+        else -> ReadableWidth { LessonList(lessons.orEmpty(), due.orEmpty().count { parseLineCardId(it.id) != null }, { open = it.key }, { reviewing = true }, { reload++ }) }
     }
 }
 
@@ -169,7 +169,7 @@ private fun ColumnScope.LearnBody(entry: LessonEntry, settings: AppSettings) {
     val go = { id: String -> nodeId = id }
 
     // The way on is pinned at the bottom: the main line is always one tap away, and back one move beside it.
-    BoardBody(footer = {
+    BoardPanes(footer = {
         val main = children.firstOrNull()
     ActionBar {
         IconTap(Icons.Default.Refresh, "Start of the lesson", { go(ROOT_ID) }, enabled = node.id != ROOT_ID, size = 48)
@@ -177,9 +177,9 @@ private fun ColumnScope.LearnBody(entry: LessonEntry, settings: AppSettings) {
         if (main != null) RButton("Next: ${main.label()}", { go(main.id) }, Modifier.weight(2f), icon = Icons.AutoMirrored.Filled.ArrowForward)
         else RButton("Back to the start", { go(ROOT_ID) }, Modifier.weight(2f))
     }
-    }) {
+    }, board = { boardModifier ->
         ChessboardView(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = boardModifier,
             board = board,
             colors = settings.boardTheme.colors(),
             orientation = entry.side,
@@ -189,6 +189,7 @@ private fun ColumnScope.LearnBody(entry: LessonEntry, settings: AppSettings) {
             coordinates = settings.coordinates,
             interactive = false,
         )
+    }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (node.id == ROOT_ID) "Start" else node.label() + node.signs().let { if (it.isEmpty()) "" else " $it" }, style = MaterialTheme.typography.titleMedium, color = c.text, fontWeight = FontWeight.Bold)
         }
@@ -202,6 +203,12 @@ private fun ColumnScope.LearnBody(entry: LessonEntry, settings: AppSettings) {
                 children.forEachIndexed { i, child -> ChoiceRow(child, main = i == 0) { go(child.id) } }
             }
             if (node.id != ROOT_ID) Text(tree.lineTo(node.id), style = MaterialTheme.typography.bodySmall, color = c.muted)
+            // At the start, the whole lesson as a game: Maia answers with its moves, as long as you keep to it.
+            if (node.id == ROOT_ID) RButton(
+                "Play the lesson against Maia",
+                { PlayLaunch.request.value = PlayRequest(node.fen, entry.side == PieceColor.WHITE, null, entry.title, prep = wrklabs.chess.play.Prep.LESSON + entry.key) },
+                style = ButtonStyle.Tonal, compact = true,
+            )
             if (node.id != ROOT_ID) RButton(
                 "Play from here against Maia",
                 { PlayLaunch.request.value = PlayRequest(node.fen, entry.side == PieceColor.WHITE, null, "${entry.title}, after ${node.label()}") },
@@ -296,14 +303,14 @@ private fun ColumnScope.PractiseBody(entry: LessonEntry, settings: AppSettings) 
             if (a != null && b != null) add(EngineArrow(a, b, c.win))
         }
     }
-    BoardBody(footer = {
+    BoardPanes(footer = {
         if (state.finished) ActionBar {
             RButton("Play on", { PlayLaunch.request.value = PlayRequest(node.fen, entry.side == PieceColor.WHITE, null, "${entry.title}, the end of the line") }, Modifier.weight(1f), style = ButtonStyle.Tonal)
             RButton("Another line", session::another, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.ArrowForward)
         } else if (!showAnswer) ActionBar { RButton("Hint", { session.hint = true }, Modifier.fillMaxWidth(), style = ButtonStyle.Tonal) }
-    }) {
+    }, board = { boardModifier ->
         ChessboardView(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = boardModifier,
             board = board,
             colors = settings.boardTheme.colors(),
             orientation = entry.side,
@@ -316,6 +323,7 @@ private fun ColumnScope.PractiseBody(entry: LessonEntry, settings: AppSettings) 
             onSquareClick = session::click,
             onMove = session::attempt,
         )
+    }) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when {
                 state.finished -> RCard(Modifier.fillMaxWidth(), color = c.win.copy(alpha = 0.16f)) {
@@ -426,7 +434,7 @@ private fun ColumnScope.LineReview(lessons: List<LessonEntry>, due: List<DueLine
     val arrows = if (session.verdict == ReviewVerdict.Wrong && expected?.from != null && expected.to != null) {
         listOfNotNull(square(expected.from!!)?.let { a -> square(expected.to!!)?.let { b -> EngineArrow(a, b, c.win) } })
     } else emptyList()
-    BoardBody(footer = {
+    BoardPanes(footer = {
         when (session.verdict) {
             ReviewVerdict.Right -> ActionBar { RButton("Next", session::next, Modifier.fillMaxWidth(), icon = Icons.AutoMirrored.Filled.ArrowForward) }
             ReviewVerdict.Wrong -> ActionBar {
@@ -435,13 +443,13 @@ private fun ColumnScope.LineReview(lessons: List<LessonEntry>, due: List<DueLine
             }
             else -> Unit
         }
-    }) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+    }, chrome = 48.dp, board = { boardModifier ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
             Text("${session.index + 1} of ${session.items.size} · ${item.entry.title}", style = MaterialTheme.typography.labelLarge, color = c.muted)
             if (shown.id != ROOT_ID) Text(tree.lineTo(shown.id), style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
         ChessboardView(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = boardModifier,
             board = board,
             colors = settings.boardTheme.colors(),
             orientation = item.entry.side,
@@ -455,6 +463,7 @@ private fun ColumnScope.LineReview(lessons: List<LessonEntry>, due: List<DueLine
             onSquareClick = session::click,
             onMove = session::attempt,
         )
+    }) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (session.verdict) {
                 ReviewVerdict.Playing -> Text("Find the lesson move.", style = MaterialTheme.typography.titleMedium, color = c.text)

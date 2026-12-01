@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wrklabs piece set, written by tools/pieces.py: edit the script, not this file. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="45dp" android:height="45dp" android:viewportWidth="45" android:viewportHeight="45">
+  <group android:pivotX="22.5" android:pivotY="21.5" android:scaleX="1.12" android:scaleY="1.12">
+      <path android:pathData="M12,17.5V9.5H16.5V12.5H20V9.5H25V12.5H28.5V9.5H33V17.5Z" android:fillColor="#FFF4F5F8" android:strokeColor="#FF1B1C20" android:strokeWidth="1.35" android:strokeLineJoin="round" android:strokeLineCap="round" />
+      <path android:pathData="M14.5,17.5H30.5L29.5,31H15.5Z" android:fillColor="#FFF4F5F8" android:strokeColor="#FF1B1C20" android:strokeWidth="1.35" android:strokeLineJoin="round" android:strokeLineCap="round" />
+      <path android:pathData="M14.2,31H30.8A1.2,1.2 0 0 1 32,32.2V33.3A1.2,1.2 0 0 1 30.8,34.5H14.2A1.2,1.2 0 0 1 13,33.3V32.2A1.2,1.2 0 0 1 14.2,31Z" android:fillColor="#FFF4F5F8" android:strokeColor="#FF1B1C20" android:strokeWidth="1.35" android:strokeLineJoin="round" android:strokeLineCap="round" />
+      <path android:pathData="M12.1,34.5H32.9A1.6,1.6 0 0 1 34.5,36.1V37.4A1.6,1.6 0 0 1 32.9,39H12.1A1.6,1.6 0 0 1 10.5,37.4V36.1A1.6,1.6 0 0 1 12.1,34.5Z" android:fillColor="#FFF4F5F8" android:strokeColor="#FF1B1C20" android:strokeWidth="1.35" android:strokeLineJoin="round" android:strokeLineCap="round" />
+      <path android:pathData="M15.8,21H29.2" android:strokeColor="#FF1B1C20" android:strokeWidth="1.25" android:strokeLineCap="round" android:strokeLineJoin="round" />
+  </group>
+</vector>

@@ -97,7 +97,7 @@ fun MainScreen(settings: AppSettings) {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(if (barShown) Modifier else Modifier.navigationBarsPadding())) {
             when (tab) {
-                AppTab.GAMES -> GamesScreen(
+                AppTab.GAMES -> ReadableWidth { GamesScreen(
                     games, settings,
                     onOpen = { item ->
                         review.open(item.game, item.me)
@@ -105,9 +105,9 @@ fun MainScreen(settings: AppSettings) {
                     },
                     onOpenSettings = { tab = AppTab.SETTINGS },
                     onOpenAnalysis = { analysisOpen = true },
-                )
+                ) }
                 AppTab.TRAIN -> TrainScreen(train, puzzles, settings, onOpenGames = { tab = AppTab.GAMES }, onDrillOpen = { trainOpen = it }, onOpenAnalysis = { analysisOpen = true }, onOpenEditor = { editorForPicture = false; editorFen = wrklabs.chess.model.ChessBoard.DEFAULT_FEN }, onOpenPicture = { editorForPicture = true; editorFen = EMPTY_BOARD }, onReviewGame = { game, me -> review.open(game, me); reviewOpen = true })
-                AppTab.SETTINGS -> SettingsScreen(settings)
+                AppTab.SETTINGS -> ReadableWidth { SettingsScreen(settings) }
             }
         }
     }

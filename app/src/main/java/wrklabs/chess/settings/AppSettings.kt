@@ -15,6 +15,35 @@ enum class ReviewSpeed(val label: String, val depth: Int, val moveMs: Long, val 
     DEEP("Deep", 18, 1200, 26, "Reviews are about a minute and a half a game. More accurate. Live analysis depth 26."),
 }
 
+/**
+ * The order of a practice set (mistakes and puzzles alike): the ones due again and the ones never tried, alternating
+ * until one kind runs out and then the rest of the other; or one kind first.
+ */
+enum class PractiseOrder(val label: String, val hint: String) {
+    MIXED("Mixed", "Due again and never tried, one after the other"),
+    NEW_FIRST("New first", "Positions you have never tried, then the ones due again"),
+    DUE_FIRST("Due first", "The ones due again, then new ones");
+
+    /** [due] and [fresh] (each already in its own order) as one set in this order. */
+    fun <T> arrange(due: List<T>, fresh: List<T>): List<T> = when (this) {
+        DUE_FIRST -> due + fresh
+        NEW_FIRST -> fresh + due
+        MIXED -> buildList {
+            val n = maxOf(due.size, fresh.size)
+            for (i in 0 until n) { due.getOrNull(i)?.let(::add); fresh.getOrNull(i)?.let(::add) }
+        }
+    }
+
+    companion object {
+        /** The set sizes on offer; 0 is endless: the set goes on until you stop. */
+        val SIZES = listOf(10, 20, 50, 0)
+        fun sizeLabel(n: Int) = if (n == 0) "Endless" else "$n"
+    }
+}
+
+/** The pieces on the board: the classic set, or the app's own (a crown for a king). */
+enum class PieceSet(val title: String) { CBURNETT("Cburnett"), WRKLABS("Wrklabs") }
+
 data class AppSettings(
     val accent: AccentChoice = AccentChoice.DENIM,
     val boardTheme: BoardTheme = BoardTheme.GREEN,
@@ -50,6 +79,10 @@ data class AppSettings(
     /** In a game against Maia, a move that gives the game away is checked with the engine before it is played. */
     /** The evaluation bar beside the board when playing Maia. */
     val playEvalBar: Boolean = false,
+    val pieceSet: PieceSet = PieceSet.CBURNETT,
+    /** Positions in a practice set of mistakes or puzzles; 0 is endless. */
+    val practiseSize: Int = 50,
+    val practiseOrder: PractiseOrder = PractiseOrder.MIXED,
 ) {
     val hasAccounts get() = chesscomUser.isNotBlank() || lichessUser.isNotBlank()
 }
@@ -57,13 +90,15 @@ data class AppSettings(
 /** The settings, kept in the app's own preferences file. Change one with [update]; collect [state] to follow them. */
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(read())
+    private val _state = MutableStateFlow(read().also { wrklabs.chess.ui.currentPieceSet.value = it.pieceSet })
     val state: StateFlow<AppSettings> = _state.asStateFlow()
     val value: AppSettings get() = _state.value
 
     fun update(change: AppSettings.() -> AppSettings) {
         val next = _state.value.change()
         _state.value = next
+        // Boards read the set as snapshot state, so they redraw with it at once.
+        wrklabs.chess.ui.currentPieceSet.value = next.pieceSet
         write(next)
     }
 
@@ -95,33 +130,69 @@ class SettingsStore(context: Context) {
             analyseWhilePlaying = prefs.getBoolean("analyseWhilePlaying", d.analyseWhilePlaying),
             playEvalBar = prefs.getBoolean("playEvalBar", d.playEvalBar),
             lineLength = prefs.getInt("lineLength", d.lineLength).coerceIn(wrklabs.chess.ui.ShowLine.OPTIONS.first(), wrklabs.chess.ui.ShowLine.OPTIONS.last()),
+            pieceSet = prefs.enum("pieceSet", d.pieceSet),
+            practiseSize = prefs.getInt("practiseSize", d.practiseSize).takeIf { it in PractiseOrder.SIZES } ?: d.practiseSize,
+            practiseOrder = prefs.enum("practiseOrder", d.practiseOrder),
         )
     }
 
+    /** The settings by the names they are kept under, as true/false, a whole number or text: for a backup. */
+    fun exportEntries(): Map<String, Any> = entries(_state.value)
+
+    /** Settings from a backup, written over these. A name this app doesn't have, or a value of the wrong kind, is left out. */
+    fun restore(values: Map<String, Any>) {
+        val known = entries(AppSettings())
+        val e = prefs.edit()
+        for ((k, v) in values) {
+            when (known[k]) {
+                is Boolean -> if (v is Boolean) e.putBoolean(k, v)
+                is Int -> if (v is Int) e.putInt(k, v)
+                is String -> if (v is String) e.putString(k, v)
+                else -> {}
+            }
+        }
+        e.commit()
+        val next = read()
+        _state.value = next
+        // Boards read the set as snapshot state, so they redraw with it at once.
+        wrklabs.chess.ui.currentPieceSet.value = next.pieceSet
+    }
+
+    private fun entries(s: AppSettings): Map<String, Any> = linkedMapOf(
+        "accent" to s.accent.name,
+        "boardTheme" to s.boardTheme.name,
+        "coordinates" to s.coordinates,
+        "highlightLastMove" to s.highlightLastMove,
+        "showLegalMoves" to s.showLegalMoves,
+        "showMaterial" to s.showMaterial,
+        "showArrows" to s.showArrows,
+        "analysisEngine" to s.analysisEngine,
+        "showEvalBar" to s.showEvalBar,
+        "threatArrows" to s.threatArrows,
+        "moveFeedback" to s.moveFeedback,
+        "sound" to s.sound,
+        "chesscomUser" to s.chesscomUser,
+        "lichessUser" to s.lichessUser,
+        "reviewSpeed" to s.reviewSpeed.name,
+        "autoReview" to s.autoReview,
+        "opponentReply" to s.opponentReply,
+        "showHumanMoves" to s.showHumanMoves,
+        "peopleLines" to s.peopleLines,
+        "analyseWhilePlaying" to s.analyseWhilePlaying,
+        "playEvalBar" to s.playEvalBar,
+        "lineLength" to s.lineLength,
+        "pieceSet" to s.pieceSet.name,
+        "practiseSize" to s.practiseSize,
+        "practiseOrder" to s.practiseOrder.name,
+    )
+
     private fun write(s: AppSettings) {
-        prefs.edit()
-            .putString("accent", s.accent.name)
-            .putString("boardTheme", s.boardTheme.name)
-            .putBoolean("coordinates", s.coordinates)
-            .putBoolean("highlightLastMove", s.highlightLastMove)
-            .putBoolean("showLegalMoves", s.showLegalMoves)
-            .putBoolean("showMaterial", s.showMaterial)
-            .putBoolean("showArrows", s.showArrows)
-            .putBoolean("analysisEngine", s.analysisEngine)
-            .putBoolean("showEvalBar", s.showEvalBar)
-            .putBoolean("threatArrows", s.threatArrows)
-            .putBoolean("moveFeedback", s.moveFeedback)
-            .putBoolean("sound", s.sound)
-            .putString("chesscomUser", s.chesscomUser)
-            .putString("lichessUser", s.lichessUser)
-            .putString("reviewSpeed", s.reviewSpeed.name)
-            .putBoolean("autoReview", s.autoReview)
-            .putBoolean("opponentReply", s.opponentReply)
-            .putBoolean("showHumanMoves", s.showHumanMoves)
-            .putBoolean("peopleLines", s.peopleLines)
-            .putBoolean("analyseWhilePlaying", s.analyseWhilePlaying)
-            .putBoolean("playEvalBar", s.playEvalBar)
-            .putInt("lineLength", s.lineLength)
-            .apply()
+        val e = prefs.edit()
+        for ((k, v) in entries(s)) when (v) {
+            is Boolean -> e.putBoolean(k, v)
+            is Int -> e.putInt(k, v)
+            else -> e.putString(k, v.toString())
+        }
+        e.apply()
     }
 }

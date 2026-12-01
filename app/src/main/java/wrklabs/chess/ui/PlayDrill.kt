@@ -44,6 +44,13 @@ import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.SwapVert
 import wrklabs.chess.ui.theme.Palette
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import wrklabs.chess.play.Prep
+import wrklabs.chess.play.Prepper
 import kotlin.math.roundToInt
 
 /** A game against Maia, which plays the way people of the chosen rating play. A finished game is saved to Games and can be reviewed. */
@@ -114,7 +121,9 @@ private fun ColumnScope.SetupPane(s: PlayUi, vm: PlayViewModel) {
             }
             if (s.custom == null) Toggle("Auto level", s.auto) { vm.setAuto(it) }
         }
-        RCard(Modifier.fillMaxWidth()) {
+        OpeningCard(s, vm)
+        // A prep decides the side: the lesson's, or the one against Maia's system.
+        if (s.prep == null) RCard(Modifier.fillMaxWidth()) {
             Text("You play", style = MaterialTheme.typography.labelMedium, color = c.muted)
             Spacer(Modifier.height(8.dp))
             Segmented(SideChoice.entries.map { it to it.label }, s.side, vm::setSide, Modifier.fillMaxWidth())
@@ -132,6 +141,57 @@ private fun ColumnScope.SetupPane(s: PlayUi, vm: PlayViewModel) {
         Text("There is no clock. When the game ends it is saved to Games and can be reviewed.", style = MaterialTheme.typography.bodySmall, color = c.muted)
     }
     RButton("Start", vm::start, Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp))
+}
+
+/** The opening Maia keeps to: none, one of its systems, or one of the user's lessons. */
+@Composable
+private fun OpeningCard(s: PlayUi, vm: PlayViewModel) {
+    val c = Palette.colors
+    var open by remember { mutableStateOf(false) }
+    val prep = s.prep
+    RCard(Modifier.fillMaxWidth()) {
+        Text("Opening", style = MaterialTheme.typography.labelMedium, color = c.muted)
+        Box {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 6.dp).testTag("prep-menu"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(prep?.title ?: "Any", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.text, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.ArrowDropDown, "Choose an opening", tint = c.muted)
+            }
+            DropdownMenu(open, { open = false }, Modifier.heightIn(max = 460.dp)) {
+                DropdownMenuItem(text = { Text("Any: Maia plays as it likes") }, onClick = { vm.setPrep(null); open = false })
+                val (systems, lessons) = s.preps.partition { !it.key.startsWith(Prep.LESSON) }
+                MenuHeading("Maia plays a system")
+                systems.forEach { p -> DropdownMenuItem(text = { PrepItem(p) }, onClick = { vm.setPrep(p.key); open = false }) }
+                if (lessons.isNotEmpty()) {
+                    MenuHeading("Your lessons: Maia answers as they do")
+                    lessons.forEach { p -> DropdownMenuItem(text = { PrepItem(p) }, onClick = { vm.setPrep(p.key); open = false }) }
+                }
+            }
+        }
+        if (prep == null) Text("Maia plays whatever openings players of its rating play.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+        else {
+            Text(prep.about, style = MaterialTheme.typography.bodySmall, color = c.muted)
+            Text(
+                if (prep.yours) "You play ${side(prep.userWhite)}, the lesson's side." else "You play ${side(prep.userWhite)} against it.",
+                style = MaterialTheme.typography.bodySmall, color = c.text, modifier = Modifier.padding(top = 4.dp),
+            )
+            s.prepRecord?.let { Text("With this opening: $it", style = MaterialTheme.typography.labelSmall, color = c.muted, modifier = Modifier.padding(top = 4.dp)) }
+        }
+    }
+}
+
+private fun side(white: Boolean) = if (white) "White" else "Black"
+
+@Composable
+private fun MenuHeading(text: String) =
+    Text(text, Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp), style = MaterialTheme.typography.labelMedium, color = Palette.colors.muted)
+
+@Composable
+private fun PrepItem(p: Prep) = Column {
+    Text(p.title, style = MaterialTheme.typography.bodyLarge, color = Palette.colors.text)
+    Text("You play ${side(p.userWhite)}", style = MaterialTheme.typography.labelSmall, color = Palette.colors.muted)
 }
 
 // ── The game ──
@@ -168,7 +228,7 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
         )
     }
 
-    BoardBody(spacing = 2.dp, footer = {
+    BoardPanes(spacing = 2.dp, chrome = SEATS_CHROME, footer = {
         if (end != null) ActionBar {
             RButton("Play again", vm::leave, Modifier.weight(1f), style = ButtonStyle.Tonal)
             RButton("Review game", { s.finished?.let { onReview(it.game, ME) } }, Modifier.weight(1.3f), enabled = s.finished != null)
@@ -180,10 +240,10 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
             IconTap(Icons.Default.Handshake, "Offer a draw", vm::offerDraw, enabled = s.canMove, size = 48)
             IconTap(Icons.Default.Flag, "Resign", { askResign = true }, size = 48)
         }
-    }) {
+    }, board = { boardModifier ->
         BoardWithSeats(seatOf(orientation.opponent()), seatOf(orientation), if (settings.playEvalBar) EvalBar(score, orientation) else null) {
         ChessboardView(
-            modifier = Modifier.fillMaxWidth().testTag("board"),
+            modifier = boardModifier.testTag("board"),
             board = board,
             colors = settings.boardTheme.colors(),
             orientation = orientation,
@@ -203,7 +263,7 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
             onMove = { from, to -> vm.attempt(from, to) },
         )
         }
-
+    }) {
         PlayMoveStrip(s, vm)
 
         Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -216,6 +276,14 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
                         RButton("Forward", vm::viewNext, Modifier.weight(1f), style = ButtonStyle.Tonal, compact = true)
                         RButton("To the game", { vm.view(null) }, Modifier.weight(1.4f), compact = true)
                     }
+                }
+            }
+            val prep = s.gamePrep
+            if (end == null && prep != null) {
+                val status = remember(g, prep) { Prepper.status(prep, g.moves) }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("prep-status")) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (status.on) c.brand else c.muted.copy(alpha = 0.5f)))
+                    Text(status.text, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall, color = if (status.on) c.text else c.muted)
                 }
             }
             if (end == null) {
@@ -257,6 +325,7 @@ private fun ColumnScope.GamePane(s: PlayUi, vm: PlayViewModel, settings: AppSett
                     val full = g.moves.size / 2 + g.moves.size % 2
                     Text("$full move${if (full == 1) "" else "s"} against $BOT (${s.botElo}).", style = MaterialTheme.typography.bodyMedium, color = c.brandCardText)
                     f?.levelNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.brandCardText) }
+                    f?.prepNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.brandCardText, modifier = Modifier.padding(top = 4.dp)) }
                     if (f != null && f.result == "loss") Text("The review shows where it turned.", style = MaterialTheme.typography.bodySmall, color = c.brandCardText)
                 }
             }

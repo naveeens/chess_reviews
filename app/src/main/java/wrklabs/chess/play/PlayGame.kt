@@ -89,7 +89,8 @@ class PlayGame private constructor(
      * The game as PGN, the way the app reads imported games. A game that did not start from the usual position says so
      * with FEN and SetUp tags, and its move numbers follow from there.
      */
-    fun pgn(white: String, black: String, whiteElo: Int?, blackElo: Int?, date: String, event: String = "Casual game"): String {
+    /** The game as PGN. [comments] go after the move of that index; [extra] are more headers, as name to value. */
+    fun pgn(white: String, black: String, whiteElo: Int?, blackElo: Int?, date: String, event: String = "Casual game", comments: Map<Int, String> = emptyMap(), extra: List<Pair<String, String>> = emptyList()): String {
         val result = end?.result ?: "*"
         val first = ChessBoard.fromFen(startFen)
         var whiteMoves = first.turn == PieceColor.WHITE
@@ -99,6 +100,7 @@ class PlayGame private constructor(
             if (whiteMoves) text.append(number).append(". ")
             else if (i == 0) text.append(number).append("... ")
             text.append(m.san).append(' ')
+            comments[i]?.let { text.append('{').append(it.replace("}", ")")).append("} ") }
             if (!whiteMoves) number++
             whiteMoves = !whiteMoves
         }
@@ -107,6 +109,7 @@ class PlayGame private constructor(
             whiteElo?.let { append("[WhiteElo \"$it\"]\n") }
             blackElo?.let { append("[BlackElo \"$it\"]\n") }
             if (startFen != ChessBoard.DEFAULT_FEN) append("[SetUp \"1\"]\n[FEN \"$startFen\"]\n")
+            extra.forEach { (k, v) -> append("[$k \"${v.replace("\"", "'")}\"]\n") }
             append('\n').append(text).append(result).append('\n')
         }
     }

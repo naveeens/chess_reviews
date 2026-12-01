@@ -204,8 +204,7 @@ private fun BoardScreen(s: ReviewUiState, vm: ReviewViewModel, settings: AppSett
     val arrowMove = if (!s.candidatesPending && s.playedNode.parentId != null) s.suggestion?.candidate?.uci else review?.bestMove
     var sheet by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val boardSize = maxWidth
+    Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             // The game, and the way back. Tapping the title opens its details.
             Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 6.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -228,10 +227,11 @@ private fun BoardScreen(s: ReviewUiState, vm: ReviewViewModel, settings: AppSett
             }
 
             // Everything under the title scrolls, for a phone too short to hold the board and the card; the toolbar stays.
-            BoardBody(footer = { Toolbar(s, vm, settings, onAnalyseFromHere) }) {
+            // On a wide screen the card and the moves go beside the board.
+            BoardPanes(footer = { Toolbar(s, vm, settings, onAnalyseFromHere) }, chrome = SEATS_CHROME, board = { boardModifier ->
             BoardWithSeats(seat(topColor), seat(bottomColor), EvalBar(s.score, s.orientation)) {
             ChessboardView(
-                modifier = Modifier.size(boardSize),
+                modifier = boardModifier,
                 board = board,
                 colors = settings.boardTheme.colors(),
                 orientation = s.orientation,
@@ -254,7 +254,7 @@ private fun BoardScreen(s: ReviewUiState, vm: ReviewViewModel, settings: AppSett
             )
             }
             s.promotion?.let { PromotionPicker(board.turn, vm::choosePromotion, vm::cancelPromotion) }
-
+            }) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.padding(horizontal = 14.dp).padding(top = 4.dp)) { MoveCard(s, vm, settings.lineLength) }
                 MoveStrip(

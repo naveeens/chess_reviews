@@ -3,7 +3,11 @@ package wrklabs.chess.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
@@ -90,7 +94,11 @@ fun ChessboardView(
     var dragFrom by remember { mutableStateOf<Square?>(null) }
     var dragAt by remember { mutableStateOf(Offset.Zero) }
 
-    BoxWithConstraints(modifier = modifier.aspectRatio(1f)) {
+    // Sharing a column with a card and buttons, the board keeps to part of the screen's height, so on a wide screen it does not
+    // push them out of sight; it sits in the middle of the room it is given. In a pane of its own it takes all of it.
+    val cap = if (LocalBoardFits.current) Dp.Infinity else boardCap()
+    Box(modifier, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.widthIn(max = cap).aspectRatio(1f)) {
         val white = orientation == PieceColor.WHITE
         val input = if (!interactive) Modifier else Modifier
             .pointerInput(orientation) {
@@ -220,6 +228,7 @@ fun ChessboardView(
                 }
             }
         }
+    }
     }
 }
 

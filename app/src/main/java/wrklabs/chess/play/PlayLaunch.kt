@@ -11,6 +11,8 @@ data class PlayRequest(
     val botElo: Int? = null,
     /** Where it came from, shown on the setup screen: "Your game, move 14". */
     val label: String = "A position",
+    /** An opening for Maia to keep to, by its [Prep.key]: the game then starts where the prep does, the user on its side. */
+    val prep: String? = null,
 )
 
 /** The hand-over from the screen that asks to the Play screen. The Play screen takes the request and clears it. */

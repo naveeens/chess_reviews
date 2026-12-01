@@ -14,6 +14,8 @@ import wrklabs.chess.ui.theme.appColors
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Upright on a phone; a large screen turns as it likes, as Android 16 makes it do anyway, and the board screens go side by side.
+        if (resources.configuration.smallestScreenWidthDp >= 600) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         Graph.init(this)
         setContent {
             val settings by Graph.settings.state.collectAsState()

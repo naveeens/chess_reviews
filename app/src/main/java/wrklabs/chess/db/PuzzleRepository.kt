@@ -44,8 +44,6 @@ data class PuzzleSummary(val total: Int, val due: Int, val learned: Int)
 class PuzzleRepository(private val dbHelper: AppDatabaseHelper, private val context: Context) {
 
     companion object {
-        /** New puzzles brought in each day, on top of the ones coming back. */
-        const val NEW_PER_DAY = 30
         private const val ASSET = "puzzles.csv"
 
         fun cardId(puzzleId: String) = "puzzle#$puzzleId"
@@ -76,19 +74,17 @@ class PuzzleRepository(private val dbHelper: AppDatabaseHelper, private val cont
         }
     }
 
-    /** How many of today's new puzzles are still to come. */
-    private fun newLeft(now: Long): Int {
-        val db = dbHelper.readableDatabase
-        val today = db.rawQuery("SELECT count(*) FROM card WHERE kind = 'puzzle' AND added >= ?", arrayOf(startOfDay(now).toString())).use { if (it.moveToNext()) it.getInt(0) else 0 }
-        return maxOf(0, NEW_PER_DAY - today)
-    }
-
-    /** The ones due again, soonest first, then today's new ones in the set's order. */
-    suspend fun session(now: Long = System.currentTimeMillis()): List<PuzzleCard> = withContext(Dispatchers.IO) {
+    /**
+     * A set: the puzzles due again (soonest first) and the ones never tried (in the set's order), put together in [order],
+     * [size] of them (0: all, for an endless set).
+     */
+    suspend fun session(
+        size: Int = 50, order: wrklabs.chess.settings.PractiseOrder = wrklabs.chess.settings.PractiseOrder.MIXED,
+        now: Long = System.currentTimeMillis(),
+    ): List<PuzzleCard> = withContext(Dispatchers.IO) {
         ensureSeeded()
         val db = dbHelper.readableDatabase
-        val list = mutableListOf<PuzzleCard>()
-        db.rawQuery(
+        val due = db.rawQuery(
             """
             SELECT p.id, p.seq, p.level, p.fen, p.moves, p.rating, p.themes, p.game_url, c.box
             FROM card c JOIN puzzle p ON c.id = 'puzzle#' || p.id
@@ -96,21 +92,18 @@ class PuzzleRepository(private val dbHelper: AppDatabaseHelper, private val cont
             ORDER BY c.due ASC, p.seq ASC
             """.trimIndent(),
             arrayOf(now.toString()),
-        ).use { while (it.moveToNext()) list += read(it, isNew = false) }
-        val left = newLeft(now)
-        if (left > 0) {
-            db.rawQuery(
-                """
-                SELECT p.id, p.seq, p.level, p.fen, p.moves, p.rating, p.themes, p.game_url, 0 AS box
-                FROM puzzle p LEFT JOIN card c ON c.id = 'puzzle#' || p.id
-                WHERE c.id IS NULL
-                ORDER BY p.seq ASC
-                LIMIT ?
-                """.trimIndent(),
-                arrayOf(left.toString()),
-            ).use { while (it.moveToNext()) list += read(it, isNew = true) }
-        }
-        list
+        ).use { buildList { while (it.moveToNext()) add(read(it, isNew = false)) } }
+        val fresh = db.rawQuery(
+            """
+            SELECT p.id, p.seq, p.level, p.fen, p.moves, p.rating, p.themes, p.game_url, 0 AS box
+            FROM puzzle p LEFT JOIN card c ON c.id = 'puzzle#' || p.id
+            WHERE c.id IS NULL
+            ORDER BY p.seq ASC
+            ${if (size > 0) "LIMIT $size" else ""}
+            """.trimIndent(),
+            emptyArray(),
+        ).use { buildList { while (it.moveToNext()) add(read(it, isNew = true)) } }
+        order.arrange(due, fresh).let { if (size > 0) it.take(size) else it }
     }
 
     suspend fun summary(now: Long = System.currentTimeMillis()): PuzzleSummary = withContext(Dispatchers.IO) {
@@ -118,9 +111,8 @@ class PuzzleRepository(private val dbHelper: AppDatabaseHelper, private val cont
         val db = dbHelper.readableDatabase
         val total = db.rawQuery("SELECT count(*) FROM puzzle", null).use { if (it.moveToNext()) it.getInt(0) else 0 }
         val back = db.rawQuery("SELECT count(*) FROM card WHERE kind = 'puzzle' AND due <= ?", arrayOf(now.toString())).use { if (it.moveToNext()) it.getInt(0) else 0 }
-        val started = db.rawQuery("SELECT count(*) FROM card WHERE kind = 'puzzle'", null).use { if (it.moveToNext()) it.getInt(0) else 0 }
         val learned = db.rawQuery("SELECT count(*) FROM card WHERE kind = 'puzzle' AND box >= 4", null).use { if (it.moveToNext()) it.getInt(0) else 0 }
-        PuzzleSummary(total = total, due = back + minOf(newLeft(now), total - started), learned = learned)
+        PuzzleSummary(total = total, due = back, learned = learned)
     }
 
     private fun read(c: Cursor, isNew: Boolean) = PuzzleCard(

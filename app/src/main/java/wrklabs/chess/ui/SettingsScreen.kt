@@ -101,6 +101,11 @@ fun SettingsScreen(settings: AppSettings) {
                     for (t in BoardTheme.entries) BoardChoice(t, selected = t == settings.boardTheme) { store.update { copy(boardTheme = t) } }
                 }
                 Spacer(Modifier.height(6.dp))
+                Text("Pieces", style = MaterialTheme.typography.labelLarge, color = Palette.colors.muted, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScrollRow()) {
+                    for (p in wrklabs.chess.settings.PieceSet.entries) PieceChoice(p, settings.boardTheme, selected = p == settings.pieceSet) { store.update { copy(pieceSet = p) } }
+                }
+                Spacer(Modifier.height(6.dp))
                 Toggle("Coordinates", settings.coordinates) { v -> store.update { copy(coordinates = v) } }
                 Toggle("Highlight the last move", settings.highlightLastMove) { v -> store.update { copy(highlightLastMove = v) } }
                 Toggle("Show legal moves", settings.showLegalMoves) { v -> store.update { copy(showLegalMoves = v) } }
@@ -114,6 +119,10 @@ fun SettingsScreen(settings: AppSettings) {
                 Spacer(Modifier.height(6.dp))
                 Segmented(ReviewSpeed.entries.map { it to it.label }, settings.reviewSpeed, { v -> store.update { copy(reviewSpeed = v) } })
                 Text(settings.reviewSpeed.hint, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
+            }
+
+            Group("Backup", "Move everything to another device, or keep a copy: games, reviews, mistakes, puzzles, notes, lessons and settings. Export here, import on the other.") {
+                BackupSection()
             }
 
             Group("About") {
@@ -219,6 +228,24 @@ private fun Stepper(label: String, value: Int, range: IntRange, hint: String? = 
         IconTap(Icons.Default.Remove, "Less", { onChange((value - 1).coerceAtLeast(range.first)) }, enabled = value > range.first)
         Text(value.toString(), style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.widthIn(min = 28.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         IconTap(Icons.Default.Add, "More", { onChange((value + 1).coerceAtMost(range.last)) }, enabled = value < range.last)
+    }
+}
+
+/** A piece set shown as a white knight and a black queen on the board's own squares. */
+@Composable
+private fun PieceChoice(set: wrklabs.chess.settings.PieceSet, theme: BoardTheme, selected: Boolean, onClick: () -> Unit) {
+    val c = Palette.colors
+    val colors = theme.colors()
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(4.dp)) {
+        Row(Modifier.clip(RoundedCornerShape(10.dp)).then(if (selected) Modifier.border(2.dp, c.brand, RoundedCornerShape(10.dp)) else Modifier.border(1.dp, c.border, RoundedCornerShape(10.dp)))) {
+            for ((i, piece) in listOf(
+                wrklabs.chess.model.Piece(wrklabs.chess.model.PieceType.KNIGHT, wrklabs.chess.engine.PieceColor.WHITE),
+                wrklabs.chess.model.Piece(wrklabs.chess.model.PieceType.QUEEN, wrklabs.chess.engine.PieceColor.BLACK),
+            ).withIndex()) Box(Modifier.size(46.dp).background(if (i == 0) colors.light else colors.dark)) {
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(pieceDrawableRes(piece, set)), null, Modifier.fillMaxSize())
+            }
+        }
+        Text(set.title, style = MaterialTheme.typography.labelSmall, color = if (selected) c.text else c.muted, modifier = Modifier.padding(top = 4.dp))
     }
 }
 

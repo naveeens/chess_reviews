@@ -82,7 +82,7 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
                 LEFT JOIN move pm ON pm.game_key = m.game_key AND pm.i = m.i - 1
                 LEFT JOIN card c ON c.id = (m.game_key || '#' || m.i)
                 WHERE c.id IS NULL
-                  AND m.cls IN ('BLUNDER', 'MISTAKE', 'MISS')
+                  AND m.cls IN ('BLUNDER', 'MISTAKE', 'MISS', 'INACCURACY')
                   AND ((g.color = 'white' AND m.i % 2 = 1) OR (g.color = 'black' AND m.i % 2 = 0))
                   AND m.fen IS NOT NULL
                   AND m.best IS NOT NULL
@@ -98,6 +98,36 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
         }
 
         list
+    }
+
+    /**
+     * The moves with these ids ("gameKey#i") as cards, in the order given, due or not: a set picked elsewhere (Insights)
+     * to practise now. Moves with no position or best move are left out.
+     */
+    suspend fun getCards(ids: List<String>, now: Long = System.currentTimeMillis()): List<MistakeCardPuzzle> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        val db = dbHelper.readableDatabase
+        val found = HashMap<String, MistakeCardPuzzle>()
+        // In chunks, under SQLite's limit on bound values.
+        for (chunk in ids.distinct().chunked(400)) {
+            val sql = """
+                SELECT
+                    m.game_key || '#' || m.i AS id, coalesce(c.box, 0) AS box, coalesce(c.due, ?) AS due,
+                    coalesce(c.reps, 0) AS reps, coalesce(c.lapses, 0) AS lapses,
+                    m.game_key, m.i, m.cls, m.win_before, m.win_after, m.fen, m.uci, m.san, m.best, m.best_san,
+                    g.opponent, g.opening_name, pm.uci AS prev_uci
+                FROM move m
+                JOIN game g ON g.key = m.game_key
+                LEFT JOIN move pm ON pm.game_key = m.game_key AND pm.i = m.i - 1
+                LEFT JOIN card c ON c.id = (m.game_key || '#' || m.i)
+                WHERE (m.game_key || '#' || m.i) IN (${chunk.joinToString(",") { "?" }})
+                  AND m.fen IS NOT NULL AND m.best IS NOT NULL
+            """.trimIndent()
+            db.rawQuery(sql, arrayOf(now.toString()) + chunk.toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()) readCardPuzzle(cursor).let { found[it.id] = it }
+            }
+        }
+        ids.distinct().mapNotNull { found[it] }
     }
 
     suspend fun recordResult(id: String, solved: Boolean, now: Long = System.currentTimeMillis(), kind: String = "mistake") = withContext(Dispatchers.IO) {
@@ -159,17 +189,17 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
 
     suspend fun getSummary(now: Long = System.currentTimeMillis()): CardSummary = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
-        // Every mistake of the user's own that can be practised, the ones due now (new ones count), and the ones learned.
+        // Every mistake of the user's own that can be practised, the practised ones due again now, and the ones learned.
         db.rawQuery(
             """
             SELECT
                 count(*) AS total,
-                coalesce(sum(case when c.id IS NULL OR c.due <= ? then 1 else 0 end), 0) AS due,
+                coalesce(sum(case when c.id IS NOT NULL AND c.due <= ? then 1 else 0 end), 0) AS due,
                 coalesce(sum(case when c.box >= 4 then 1 else 0 end), 0) AS mastered
             FROM move m
             JOIN game g ON g.key = m.game_key
             LEFT JOIN card c ON c.id = (m.game_key || '#' || m.i)
-            WHERE m.cls IN ('BLUNDER', 'MISTAKE', 'MISS')
+            WHERE m.cls IN ('BLUNDER', 'MISTAKE', 'MISS', 'INACCURACY')
               AND m.fen IS NOT NULL AND m.best IS NOT NULL
               AND ((g.color = 'white' AND m.i % 2 = 1) OR (g.color = 'black' AND m.i % 2 = 0))
             """.trimIndent(),
@@ -177,6 +207,36 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
         ).use { cursor ->
             if (cursor.moveToNext()) CardSummary(total = cursor.getInt(0), due = cursor.getInt(1), mastered = cursor.getInt(2))
             else CardSummary(0, 0, 0)
+        }
+    }
+
+    /** Every mistake of yours that can be practised, with its card when it has one: the list on Your mistakes. */
+    suspend fun getLibrary(): List<MistakeEntry> = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT m.game_key || '#' || m.i, m.i, m.cls, m.phase, m.san, coalesce(m.best_san, m.best), m.win_before - m.win_after,
+                   g.opponent, g.opening_name, g.ended_at, c.id IS NOT NULL, coalesce(c.box, 0), coalesce(c.due, 0), c.last, coalesce(c.reps, 0),
+                   coalesce(c.lapses, 0)
+            FROM move m
+            JOIN game g ON g.key = m.game_key
+            LEFT JOIN card c ON c.id = (m.game_key || '#' || m.i)
+            WHERE m.cls IN ('BLUNDER', 'MISTAKE', 'MISS', 'INACCURACY')
+              AND m.fen IS NOT NULL AND m.best IS NOT NULL
+              AND ((g.color = 'white' AND m.i % 2 = 1) OR (g.color = 'black' AND m.i % 2 = 0))
+            """.trimIndent(),
+            emptyArray(),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) add(
+                    MistakeEntry(
+                        id = c.getString(0), moveIndex = c.getInt(1), cls = c.getString(2), phase = c.getString(3),
+                        san = c.getString(4) ?: "", bestSan = c.getString(5) ?: "", loss = maxOf(0.0, c.getDouble(6)),
+                        opponent = c.getString(7) ?: "", opening = c.getString(8), endedAt = c.getLong(9),
+                        carded = c.getInt(10) != 0, box = c.getInt(11), due = c.getLong(12),
+                        last = if (c.isNull(13)) null else c.getLong(13), reps = c.getInt(14), lapses = c.getInt(15),
+                    )
+                )
+            }
         }
     }
 

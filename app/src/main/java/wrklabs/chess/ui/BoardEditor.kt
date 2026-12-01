@@ -189,7 +189,7 @@ fun BoardEditor(startFen: String, settings: AppSettings, onBack: () -> Unit, onA
                 }
             }
         }
-        BoardBody(
+        BoardPanes(
             spacing = 10.dp,
             footer = {
                 ActionBar {
@@ -198,9 +198,9 @@ fun BoardEditor(startFen: String, settings: AppSettings, onBack: () -> Unit, onA
                     RButton("Analyse", { onAnalyse(fen, orientation) }, Modifier.weight(2f), enabled = problems.isEmpty(), icon = Icons.AutoMirrored.Filled.ArrowForward)
                 }
             },
-        ) {
+            board = { boardModifier ->
             ChessboardView(
-                modifier = Modifier.fillMaxWidth().testTag("board"),
+                modifier = boardModifier.testTag("board"),
                 board = board,
                 colors = settings.boardTheme.colors(),
                 orientation = orientation,
@@ -212,6 +212,8 @@ fun BoardEditor(startFen: String, settings: AppSettings, onBack: () -> Unit, onA
                 onSquareClick = ::tap,
                 onMove = ::drag,
             )
+            },
+        ) {
             Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (color in listOf(PieceColor.WHITE, PieceColor.BLACK)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

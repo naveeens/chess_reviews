@@ -72,9 +72,8 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
     // Under the move strip: what people play, or the engine's lines. Either one alone when the other is switched off.
     val canSwitch = settings.analysisEngine && settings.showHumanMoves
     val showPeople = if (!settings.showHumanMoves) false else if (!settings.analysisEngine) true else settings.peopleLines
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
         val showBar = settings.analysisEngine && settings.showEvalBar
-        val boardSize = maxWidth
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconTap(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack, size = 44)
@@ -84,12 +83,12 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
                 }
             }
             val footer = @Composable { AnalysisToolbar(vm, onOptions = { options = true }, onLoadPgn = { loadPgn = true }, onLoadFen = { loadFen = true }, onCopyFen = { copyText(context, "FEN", vm.fen()) }, onCopyPgn = { copyText(context, "PGN", vm.pgn()) }, onSaveLesson = { saveLesson = true }, onComment = { commenting = true }, onEdit = { onEdit(vm.fen()) }, canPlay = board.legalMoves().isNotEmpty(), onPlay = { wrklabs.chess.play.PlayLaunch.request.value = wrklabs.chess.play.PlayRequest(vm.fen(), null, null, "A position from the analysis board") }) }
-            // The board and what goes with it scroll on a phone too short for them; the toolbar stays.
-            BoardBody(footer = footer) {
+            // The board and what goes with it scroll on a phone too short for them; the toolbar stays. On a wide screen they go beside the board.
+            BoardPanes(footer = footer, chrome = SEATS_CHROME, board = { boardModifier ->
             BoardWithSeats(seat(topColor), seat(bottomColor), if (showBar) EvalBar(s.score, s.orientation) else null) {
-            Box(Modifier.fillMaxWidth().height(boardSize)) {
+            Box(boardModifier) {
                 ChessboardView(
-                    modifier = Modifier.size(boardSize),
+                    modifier = Modifier.fillMaxWidth(),
                     board = board,
                     colors = settings.boardTheme.colors(),
                     orientation = s.orientation,
@@ -108,7 +107,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
             }
             }
             s.promotion?.let { PromotionPicker(board.turn, vm::choosePromotion, vm::cancelPromotion) }
-
+            }) {
             MoveStrip(s.line, s.currentNodeId, null, vm::select, extraGrades = if (settings.moveFeedback && settings.analysisEngine) s.grades else emptyMap(), alternatives = { n -> n.parentId?.let { s.tree.nodes[it] }?.children.orEmpty().filter { it != n.id }.mapNotNull { s.tree.nodes[it] } })
             // What you wrote about this move, for the lesson it may become; a tap edits it.
             s.currentNode.comment?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text, modifier = Modifier.fillMaxWidth().clickable { commenting = true }.padding(horizontal = 16.dp, vertical = 6.dp).testTag("moveComment")) }

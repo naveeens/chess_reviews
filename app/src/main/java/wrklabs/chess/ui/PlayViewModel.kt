@@ -25,6 +25,7 @@ import wrklabs.chess.engine.Score
 import wrklabs.chess.review.ReviewService
 import wrklabs.chess.play.*
 import wrklabs.chess.sound.SoundPlayer
+import wrklabs.chess.training.LessonLibrary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,7 +42,11 @@ enum class HintKind { People, Best }
 data class BestHint(val san: String, val from: Square, val to: Square, val eval: String)
 
 /** A game that has ended: how it went, what to say about it, and the game ready to be reviewed. */
-data class Finished(val game: ImportedGame, val result: String, val title: String, val levelNote: String?)
+data class Finished(
+    val game: ImportedGame, val result: String, val title: String, val levelNote: String?,
+    /** How the game went with its prep: "You left your line with 6. Nc3. It has 6. Nf3." */
+    val prepNote: String? = null,
+)
 
 data class PlayUi(
     val inGame: Boolean = false,
@@ -56,6 +61,10 @@ data class PlayUi(
     val resume: PlayRecord? = null,
     /** A position to play from instead of the usual start, with where it came from. */
     val custom: PlayRequest? = null,
+    /** The openings Maia can keep to: its systems and the user's lessons. */
+    val preps: List<Prep> = emptyList(),
+    /** The one chosen (for the game, the one it is played with), by key; null for none. */
+    val prepKey: String? = null,
     // The game.
     val game: PlayGame = PlayGame.start(),
     val startedAt: Long = 0,
@@ -86,6 +95,11 @@ data class PlayUi(
     val canMove get() = myTurn && live
     /** The level the bot plays at, as the setup shows it. */
     val autoOn get() = auto && custom == null
+    val prep: Prep? get() = prepKey?.let { k -> preps.firstOrNull { it.key == k } }
+    /** The prep of the game on the board: none if the game did not start where the prep does. */
+    val gamePrep: Prep? get() = prep?.takeIf { it.startFen == game.startFen }
+    /** How the user has done in games with the chosen prep: "W2 L1 D0", or null before the first. */
+    val prepRecord: String? get() = prepKey?.let { k -> results.filter { it.prep == k }.takeIf { it.isNotEmpty() }?.let { PlayStore.record(it, it.size) } }
 }
 
 /**
@@ -93,6 +107,7 @@ data class PlayUi(
  * the game in progress is also written to storage after every move, to be continued later.
  */
 class PlayViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application
     private val store = Graph.play
     private val maia = Graph.maia
     private val reviews = Graph.reviews
@@ -113,6 +128,13 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
         val userElo = Human.userElo(Graph.games.getAllGames().map { it.rating })
         val level = store.level() ?: AutoLevel.snap(userElo)
         _state.update { it.copy(userElo = userElo, botElo = level, results = store.results(), resume = if (it.inGame) null else store.active(), loaded = true) }
+        refreshPreps()
+    }
+
+    /** Reads the lessons again, so one saved since shows in the list. */
+    private suspend fun refreshPreps() {
+        val lessons = runCatching { LessonLibrary.load(app) }.getOrDefault(emptyList()).map(Prep::of)
+        _state.update { it.copy(preps = PrepSystems.all + lessons) }
     }
 
     // ── Setup ──
@@ -125,16 +147,23 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setSide(side: SideChoice) = _state.update { it.copy(side = side) }
     fun clearCustom() = _state.update { it.copy(custom = null) }
+    /** The opening Maia keeps to; it sets the side the user plays, and the start of the game. */
+    fun setPrep(key: String?) = _state.update { it.copy(prepKey = key, custom = if (key != null) null else it.custom) }
 
     /** A position asked for from a review or a lesson: the setup shows it and waits for Start. */
     fun prepare(request: PlayRequest) {
+        if (request.prep != null) {
+            _state.update { it.copy(inGame = false, custom = null, prepKey = request.prep, botElo = request.botElo?.let(AutoLevel::snap) ?: it.botElo) }
+            viewModelScope.launch { refreshPreps() }
+            return
+        }
         val toMove = ChessBoard.fromFen(request.fen).turn == PieceColor.WHITE
         _state.update {
             it.copy(
                 inGame = false, custom = request,
                 side = when (request.userWhite ?: toMove) { true -> SideChoice.White; false -> SideChoice.Black },
                 botElo = request.botElo?.let(AutoLevel::snap) ?: it.botElo,
-                auto = false,
+                auto = false, prepKey = null,
             )
         }
     }
@@ -143,9 +172,10 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             loadJob.join()
             val s = _state.value
-            val userWhite = when (s.side) { SideChoice.White -> true; SideChoice.Black -> false; SideChoice.Random -> random.nextBoolean() }
-            val fen = s.custom?.fen ?: ChessBoard.DEFAULT_FEN
-            begin(PlayRecord(fen, emptyList(), userWhite, s.botElo, s.userElo, System.currentTimeMillis(), auto = s.autoOn))
+            val prep = s.prep
+            val userWhite = prep?.userWhite ?: when (s.side) { SideChoice.White -> true; SideChoice.Black -> false; SideChoice.Random -> random.nextBoolean() }
+            val fen = prep?.startFen ?: s.custom?.fen ?: ChessBoard.DEFAULT_FEN
+            begin(PlayRecord(fen, emptyList(), userWhite, s.botElo, s.userElo, System.currentTimeMillis(), auto = s.autoOn, prep = prep?.key))
         }
     }
 
@@ -160,6 +190,7 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
                 inGame = true, resume = null, game = PlayGame.replay(rec.ucis, fen = rec.startFen), startedAt = rec.startedAt, userWhite = rec.userWhite,
                 botElo = rec.botElo, userElo = rec.userElo, auto = rec.auto, flipped = false, viewPly = null, selected = null, promotion = null,
                 thinking = false, hints = null, best = null, bestLoading = false, hintsUsed = rec.hints, takebacks = rec.takebacks, notice = null, finished = null,
+                prepKey = rec.prep,
             )
         }
         afterChange()
@@ -169,7 +200,10 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
     fun leave() {
         botJob?.cancel(); bgJob?.cancel(); bestJob?.cancel()
         _state.update { it.copy(inGame = false, thinking = false, viewPly = null, finished = null, custom = null) }
-        viewModelScope.launch { _state.update { it.copy(resume = store.active(), results = store.results(), botElo = if (it.auto) (store.level() ?: it.botElo) else it.botElo) } }
+        viewModelScope.launch {
+            _state.update { it.copy(resume = store.active(), results = store.results(), botElo = if (it.auto) (store.level() ?: it.botElo) else it.botElo) }
+            refreshPreps()
+        }
     }
 
     // ── Moves ──
@@ -253,7 +287,7 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
     private fun persist(s: PlayUi) {
         // A game with no move yet is not worth coming back to: drop any older save instead of keeping an empty one.
         if (s.game.ucis.isEmpty()) { viewModelScope.launch { store.clearActive() }; return }
-        val rec = PlayRecord(s.game.startFen, s.game.ucis, s.userWhite, s.botElo, s.userElo, s.startedAt, s.takebacks, s.hintsUsed, s.auto)
+        val rec = PlayRecord(s.game.startFen, s.game.ucis, s.userWhite, s.botElo, s.userElo, s.startedAt, s.takebacks, s.hintsUsed, s.auto, s.prepKey)
         viewModelScope.launch { store.saveActive(rec) }
     }
 
@@ -270,10 +304,17 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
                 botOutlooks += pred.outlook
                 if (BotMind.resigns(botOutlooks, g.moves.size, s.botElo)) { commit(g.resign(s.botColor), g, null, "Maia resigns."); return@launch }
             }
-            val uci = pred?.let { MaiaBot.sample(it.moves, random) } ?: g.board.legalMoves().randomOrNull(random)?.uci ?: return@launch
+            // With a prep, Maia's odds lean to its moves; without Maia's odds, the prep's moves are still played.
+            val prep = s.gamePrep
+            val odds = pred?.moves ?: if (prep != null) g.board.legalMoves().associate { it.uci to 1f } else null
+            val weighed = if (prep != null && odds != null) Prepper.weigh(prep, g.moves, odds, store.seen(prep.key)) else odds
+            if (_state.value.game !== g) return@launch
+            val uci = weighed?.let { MaiaBot.sample(it, random) } ?: g.board.legalMoves().randomOrNull(random)?.uci ?: return@launch
             val move = g.board.legalMoves().firstOrNull { it.uci == uci } ?: return@launch
             val next = g.play(move) ?: return@launch
             commit(next, g, move)
+            // The line it went down, counted, so the next game goes down another.
+            if (prep?.tree != null) Prepper.nodeOf(prep, next.moves)?.let { store.markSeen(prep.key, it) }
         }
     }
 
@@ -380,7 +421,20 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
         val white = if (s.userWhite) ME else BOT
         val black = if (s.userWhite) BOT else ME
         val date = Date(s.startedAt)
-        val pgn = g.pgn(white, black, if (s.userWhite) s.userElo else s.botElo, if (s.userWhite) s.botElo else s.userElo, SimpleDateFormat("yyyy.MM.dd", Locale.US).format(date), "Casual game against $BOT ${s.botElo}")
+        val prep = s.gamePrep
+        val status = prep?.let { Prepper.status(it, g.moves) }
+        val event = if (prep != null) "Prep game against $BOT ${s.botElo}: ${prep.title}" else "Casual game against $BOT ${s.botElo}"
+        // Where the prep ended, written into the game, so its review shows it.
+        val comments = when (status?.phase) {
+            PrepPhase.LeftByYou, PrepPhase.LeftByMaia -> mapOf(status.plies to "Out of prep. ${status.text}")
+            PrepPhase.Done -> if (prep?.tree != null) mapOf(status.plies - 1 to "The end of the prep line.") else emptyMap()
+            else -> emptyMap()
+        }
+        val pgn = g.pgn(
+            white, black, if (s.userWhite) s.userElo else s.botElo, if (s.userWhite) s.botElo else s.userElo, SimpleDateFormat("yyyy.MM.dd", Locale.US).format(date), event,
+            comments = comments, extra = listOfNotNull(prep?.let { "Prep" to it.title }),
+        )
+        val prepNote = if (prep != null && status != null) (if (status.on) "The game ended while still in the ${prep.title}." else status.text) else null
         val game = ImportedGame("play:${s.startedAt}", "play", white, black, if (s.userWhite) s.userElo else s.botElo, if (s.userWhite) s.botElo else s.userElo, end.result, "casual", pgn, System.currentTimeMillis())
         val counts = g.startFen == ChessBoard.DEFAULT_FEN
         val firstTime = recorded != s.startedAt
@@ -390,13 +444,13 @@ class PlayViewModel(application: Application) : AndroidViewModel(application) {
                 recorded = s.startedAt
                 store.addGame(game)
                 if (counts && g.moves.isNotEmpty()) {
-                    store.addResult(PlayResult(s.startedAt, s.botElo, s.userElo, result, s.userWhite, s.hintsUsed, s.takebacks))
+                    store.addResult(PlayResult(s.startedAt, s.botElo, s.userElo, result, s.userWhite, s.hintsUsed, s.takebacks, s.prepKey))
                     if (s.auto) { val next = AutoLevel.next(s.botElo, result); store.setLevel(next); note = "Next game: $next." }
                 }
                 store.clearActive()
             }
             val results = store.results()
-            _state.update { it.copy(finished = Finished(game, result, resultTitle(end, s.userColor), note), results = results) }
+            _state.update { it.copy(finished = Finished(game, result, resultTitle(end, s.userColor), note, prepNote), results = results) }
         }
     }
 
