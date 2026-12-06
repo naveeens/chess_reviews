@@ -123,7 +123,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            defaultElo = runCatching { Human.userElo(Graph.games.getAllGames().map { it.rating }) }.getOrDefault(1500)
+            defaultElo = Human.yourElo()
             loadHuman()
         }
         viewModelScope.launch {
@@ -206,7 +206,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
         return s.tree.toPgn(headers)
     }
 
-    /** Sets what the lesson says about the move on show, or about the starting position at the root (empty clears it). Saved into a lesson with the rest of the game. */
+    /** Sets your note on the move on show, or on the starting position at the root (empty clears it). It goes into the PGN with the rest of the game. */
     fun setComment(text: String) {
         _state.update { st ->
             val n = st.currentNode
@@ -236,6 +236,10 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
         val board = ChessBoard.fromFen(fen)
         if (board.isCheckmate() || board.isStalemate()) {
             _state.update { it.copy(lines = emptyList(), liveDepth = 0, threat = null, staleScore = Score.Centipawns(0)) }
+            // Nothing to search, but the move that got here is still graded: mate or stalemate is known without the engine.
+            val ended = ReviewedPosition(if (board.isCheckmate()) checkmatedScore(board.turn) else Score.Centipawns(0), null, emptyList())
+            evals[fen] = Int.MAX_VALUE to ended
+            if (settings.value.moveFeedback) grade(fen)
             return
         }
         val cfg = settings.value

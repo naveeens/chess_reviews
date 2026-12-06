@@ -21,6 +21,8 @@ data class ImportedGame(
     val pgn: String,
     /** When it ended (ms). */
     val date: Long,
+    /** How many moves it lasted, when the list was read without the PGN ([pgn] is then empty); null to count from [pgn]. */
+    val moves: Int? = null,
 ) {
     /** The side `user` played; white when the name matches neither. */
     fun colorOf(user: String): String = if (black.equals(user.trim(), ignoreCase = true)) "black" else "white"

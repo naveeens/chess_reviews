@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,20 +43,19 @@ import wrklabs.chess.ui.theme.Display
 import wrklabs.chess.ui.theme.Palette
 
 @Composable
-fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSettings, onOpenGames: () -> Unit, onDrillOpen: (Boolean) -> Unit = {}, onOpenAnalysis: () -> Unit = {}, onOpenEditor: () -> Unit = {}, onOpenPicture: () -> Unit = {}, onReviewGame: (wrklabs.chess.importer.ImportedGame, String) -> Unit = { _, _ -> }) {
+fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSettings, games: GamesViewModel, onOpenGames: () -> Unit, onOpenSettings: () -> Unit, onDrillOpen: (Boolean) -> Unit = {}, onOpenAnalysis: () -> Unit = {}, onOpenEditor: () -> Unit = {}, onOpenPicture: () -> Unit = {}, onReviewGame: (wrklabs.chess.importer.ImportedGame, String) -> Unit = { _, _ -> }) {
     val state by vm.trainState.collectAsState()
     val summary by vm.summary.collectAsState()
     val c = Palette.colors
     val puzzleSummary by puzzles.summary.collectAsState()
     var drill by rememberSaveable { mutableStateOf<Drill?>(null) }
-    // Opening positions that are due again, read each time the hub is shown.
-    val lineDue by produceState(0, drill) { value = wrklabs.chess.Graph.cards.getLineSummary().due }
     val practising by vm.practising.collectAsState()
     val progress by vm.progress.collectAsState()
     val puzzleProgress by puzzles.progress.collectAsState()
-    // In a set of your mistakes, back goes to the list; from the list, to Train.
-    val inSet = drill == Drill.Mistakes && practising != null
-    val back: () -> Unit = { if (inSet) { vm.loadSession() } else { drill = null } }
+    val puzzlePractising by puzzles.practising.collectAsState()
+    // In a set of your mistakes or puzzles, back goes to the list; from the list, to Train.
+    val inSet = (drill == Drill.Mistakes && practising != null) || (drill == Drill.Puzzles && puzzlePractising != null)
+    val back: () -> Unit = { if (inSet) { if (drill == Drill.Puzzles) puzzles.loadSession() else vm.loadSession() } else { drill = null } }
     BackHandler(enabled = drill != null) { back() }
     // Leaving the mistakes drill in the middle of a set: the set is over, and the list is read again.
     var hadDrill by remember { mutableStateOf(false) }
@@ -62,44 +63,50 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
         if (drill != null) hadDrill = true
         else if (hadDrill) { hadDrill = false; if (vm.practising.value != null) vm.loadSession() }
     }
-    // A position sent from a review or a lesson opens Play.
+    // The home page's counts are read again each time it shows.
+    LaunchedEffect(drill == null) { if (drill == null) { vm.loadSession(); puzzles.loadSession() } }
+    // A position sent from a review or the analysis board opens Play.
     val playRequest by wrklabs.chess.play.PlayLaunch.request.collectAsState()
     LaunchedEffect(playRequest) { if (playRequest != null) drill = Drill.Play }
-    // A drill or lesson takes the whole screen; the tab bar comes back with the hub.
+    val drillRequest by wrklabs.chess.play.DrillLaunch.request.collectAsState()
+    LaunchedEffect(drillRequest) { drillRequest?.let { drill = it; wrklabs.chess.play.DrillLaunch.request.value = null } }
+    // A drill takes the whole screen; the tab bar comes back with the hub.
     LaunchedEffect(drill != null) { onDrillOpen(drill != null) }
+    // The batch review waits while a drill grades on the engine.
+    val engineDrill = inSet
+    DisposableEffect(engineDrill) {
+        wrklabs.chess.Graph.batch.hold("drill", engineDrill)
+        onDispose { wrklabs.chess.Graph.batch.hold("drill", false) }
+    }
     DisposableEffect(Unit) { onDispose { onDrillOpen(false) } }
 
-    val lessons = remember { LessonChrome() }
+    // A drill opening or closing fades through, like the pages.
+    androidx.compose.animation.AnimatedContent(drill, transitionSpec = { fadeThrough() }, label = "drill") { open ->
     Column(Modifier.fillMaxSize()) {
-        val open = drill
         if (open == null) {
-            ReadableWidth { TrainHub(summary.due + puzzleSummary.due + lineDue, summary, puzzleSummary, lineDue, onOpen = { drill = it }, onAnalysis = onOpenAnalysis, onEditor = onOpenEditor, onPicture = onOpenPicture, onReload = { vm.loadSession(); puzzles.loadSession() }) }
+            HomeScreen(
+                games, settings, summary, puzzleSummary,
+                HomeActions(
+                    onDrill = { drill = it },
+                    onPractise = { d, n -> if (d == Drill.Mistakes) vm.practiseNext(n) else puzzles.practiseNext(n); drill = d },
+                    onReview = { onReviewGame(it.game, it.me) }, onAllGames = onOpenGames, onSettings = onOpenSettings,
+                    onAnalysis = onOpenAnalysis, onEditor = onOpenEditor, onPicture = onOpenPicture,
+                ),
+            )
             return@Column
         }
-        // Play draws its own header: none in a game, where the board needs the room.
+        // Play draws its own header, a slimmer one in a game.
         if (open != Drill.Play) Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconTap(Icons.AutoMirrored.Filled.ArrowBack, if (inSet) "Back to the list" else "Back to Train", back, size = 44)
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Text(open.title, style = MaterialTheme.typography.headlineSmall, color = c.text, maxLines = 1)
-                Text(
-                    if (open == Drill.Puzzles) "${puzzleSummary.due} due again · ${"%,d".format(puzzleSummary.total)} puzzles" + (puzzleProgress?.let { (at, of) -> " · " + if (of != null) "$at of $of" else "$at, endless" } ?: " · ${puzzleSummary.learned} learned")
-                    else if (open == Drill.Openings) "Lessons with variations"
-                    else if (open == Drill.Squares) "Timed sets of ten"
-                    else if (open == Drill.Vision) "Attacked, hanging, recall"
-                    else if (open == Drill.Notation) "Lines from real puzzles"
-                    else practising?.let { it + (progress?.let { (at, of) -> " · " + if (of != null) "$at of $of" else "$at, endless" } ?: "") }
-                        ?: "${"%,d".format(summary.due)} due again · ${"%,d".format(summary.total)} positions · ${summary.mastered} learned",
-                    style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-            }
-            if ((open == Drill.Mistakes && !inSet) || open == Drill.Puzzles) PractiseMenu()
-            if ((open == Drill.Mistakes && !inSet) || open == Drill.Puzzles) IconTap(Icons.Default.Refresh, "Reload", { vm.loadSession(); puzzles.loadSession() })
-            if (open == Drill.Openings && lessons.lessonOpen) {
-                Segmented(listOf(false to "Learn", true to "Practise"), lessons.practise, { lessons.practise = it }, Modifier.width(176.dp))
-            }
+            IconTap(Icons.AutoMirrored.Filled.ArrowBack, if (inSet) "Back to the list" else "Back to home", back, size = 44)
+            Text(open.title, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.headlineSmall, color = c.text, maxLines = 1)
+            // A practice that ends shows how far in it is, "3/30", at the right; an endless one shows nothing.
+            val count = (if (open == Drill.Mistakes) progress else if (open == Drill.Puzzles) puzzleProgress else null)?.let { (at, of) -> of?.let { "$at/$it" } }
+            if (count != null) Text(count, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleMedium, color = c.muted)
+            // A practice that ends is left as it is: no order to change, nothing to reload.
+            val listing = (open == Drill.Mistakes || open == Drill.Puzzles) && !inSet
+            if (listing) IconTap(Icons.Default.Refresh, "Reload", { vm.loadSession(); puzzles.loadSession(); vm.loadLibrary(); puzzles.loadLibrary() })
         }
-        if (open == Drill.Puzzles) { PuzzleSection(puzzles, settings); return@Column }
-        if (open == Drill.Openings) { OpeningsSection(settings, lessons); return@Column }
+        if (open == Drill.Puzzles) { if (puzzlePractising == null) PuzzleList(puzzles) else PuzzleSection(puzzles, settings); return@Column }
         if (open == Drill.Play) { PlaySection(settings, onBack = { drill = null }, onReview = onReviewGame); return@Column }
         if (open == Drill.Squares) { SquareSection(settings); return@Column }
         if (open == Drill.Vision) { VisionSection(settings); return@Column }
@@ -109,7 +116,7 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
             is TrainState.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = c.brand) }
             is TrainState.AllDone -> Box(Modifier.padding(14.dp)) {
                 EmptyState(
-                    "Set done",
+                    "All done",
                     "That's every position in \"$practising\". The ones you got wrong come back today; the list shows how each is doing.",
                     action = { RButton("Back to the list", vm::loadSession, style = ButtonStyle.OnCardSoft) },
                 )
@@ -117,43 +124,39 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
             is TrainState.Question -> {
                 val card = q.card
                 val cls = runCatching { MoveClass.valueOf(card.cls) }.getOrNull()
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Find the best move", style = MaterialTheme.typography.titleMedium, color = c.text)
-                        Text("You played ${card.playedSan}${cls?.let { " (${it.label})" } ?: ""} vs ${card.opponent}", style = MaterialTheme.typography.bodySmall, color = c.muted)
-                    }
-                }
-                BoardPanes(footer = {
+                val solved = q.status == CardAnswerStatus.Correct
+                DrillHeader("You played ${card.playedSan}${cls?.let { " (${it.label})" } ?: ""} vs ${card.opponent}", solved)
+                // Solved: the board is the analysis board, your move on it and the game's move beside it.
+                val me = ChessBoardTurn.of(card.fen)
+                val mistakeSeats = remember(card.id) { if (me == wrklabs.chess.engine.PieceColor.WHITE) "You" to card.opponent else card.opponent to "You" }
+                BoardPanes(chrome = SEATS_CHROME, footer = {
                 // What to do next, pinned at the bottom: Next is always the big one.
-                if (q.playOn) ActionBar {
-                    RButton("Undo", vm::undoPlayOn, Modifier.weight(1f), style = ButtonStyle.Tonal, enabled = !q.replying && q.trail.size >= 2)
-                    RButton("Back to the card", vm::endPlayOn, Modifier.weight(1.4f))
-                } else when (q.status) {
+                when (q.status) {
                     // Show best plays the best line on the board; Retry starts the card again, not counted.
-                    CardAnswerStatus.Better -> ActionBar {
+                    CardAnswerStatus.Better -> DrillBar {
                         RButton("Show best", vm::showBest, Modifier.weight(1f).testTag("show-best"), style = ButtonStyle.Tonal, compact = true)
                         RButton("Retry", vm::retryCurrentCard, Modifier.weight(1f), style = ButtonStyle.Tonal, compact = true)
                         RButton("Next", vm::nextCard, Modifier.weight(1f), compact = true)
                     }
-                    CardAnswerStatus.Correct -> ActionBar {
+                    CardAnswerStatus.Correct -> DrillBar {
+                        TakeBack(vm::takeBack, q.freeTrail.isNotEmpty())
                         RButton("Retry", vm::retryCurrentCard, Modifier.weight(1f), style = ButtonStyle.Tonal, compact = true)
-                        RButton("Play on", vm::playOn, Modifier.weight(1f), style = ButtonStyle.Tonal, compact = true)
                         RButton("Next", vm::nextCard, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.ArrowForward, compact = true)
                     }
-                    CardAnswerStatus.Wrong -> ActionBar {
+                    CardAnswerStatus.Wrong -> DrillBar {
                         RButton("Best", vm::showBest, Modifier.weight(1f).testTag("show-best"), style = ButtonStyle.Tonal, compact = true)
                         RButton("Retry", vm::retryCurrentCard, Modifier.weight(1f), style = ButtonStyle.Tonal, compact = true)
-                        RButton("Play on", vm::playOn, Modifier.weight(1.1f), style = ButtonStyle.Tonal, compact = true)
                         RButton("Next", vm::nextCard, Modifier.weight(1f), compact = true)
                     }
                     else -> Unit
                 }
                 }, board = { boardModifier ->
                 val arrows = remember(q.status, q.bestShown, q.lineStarted, card.bestUci) {
-                    if (!q.playOn && !q.lineStarted && (q.status == CardAnswerStatus.Wrong || (q.status == CardAnswerStatus.Better && q.bestShown)) && card.bestUci.length >= 4) {
+                    if (!q.lineStarted && (q.status == CardAnswerStatus.Wrong || (q.status == CardAnswerStatus.Better && q.bestShown)) && card.bestUci.length >= 4) {
                         listOf(EngineArrow(Square.fromName(card.bestUci.substring(0, 2)), Square.fromName(card.bestUci.substring(2, 4)), c.win))
                     } else emptyList()
                 }
+                BoardWithSeats(drillSeat(mistakeSeats, me.opponent(), q.board, settings), drillSeat(mistakeSeats, me, q.board, settings)) {
                 ChessboardView(
                     modifier = boardModifier,
                     board = q.board,
@@ -166,25 +169,19 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                     showLegalMoves = settings.showLegalMoves,
                     lastMove = q.lastMove,
                     // What the answer was: its class on the square it went to, until the line of "Show line" moves the pieces.
-                    badge = q.grade?.takeIf { !q.playOn && q.status in setOf(CardAnswerStatus.Correct, CardAnswerStatus.Better, CardAnswerStatus.Wrong) && !q.lineStarted }?.let { cls -> q.userPlayedMove?.let { it.to to cls } },
+                    badge = if (q.freeMove != null) q.freeGrade?.let { q.freeMove.to to it } else q.grade?.takeIf { q.status in setOf(CardAnswerStatus.Correct, CardAnswerStatus.Better, CardAnswerStatus.Wrong) && !q.lineStarted }?.let { cls -> q.userPlayedMove?.let { it.to to cls } },
                     highlightLastMove = q.lastMove != null,
                     onSquareClick = vm::onSquareClick,
                     onMove = vm::onMove,
                 )
                 q.promotion?.let { PromotionPicker(q.board.turn, vm::choosePromotion, vm::cancelPromotion) }
                 // The bar's place is kept from the start, so the board never changes size when it shows.
-                if (q.playOn) EvalStrip(q.playScore, ChessBoardTurn.of(card.fen))
-                else if (q.answered) EvalStrip(q.score, ChessBoardTurn.of(card.fen))
+                if (q.answered) EvalStrip(q.score, ChessBoardTurn.of(card.fen))
                 else EvalSpace()
+                }
                 }) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (q.playOn) {
-                        Text(
-                            if (q.replying) "…" else "Playing on. The engine answers with its best move, and none of this is scored.",
-                            style = MaterialTheme.typography.titleMedium, color = c.text,
-                        )
-                        q.verdict?.let { VerdictLine(it, vm::toggleVerdict) }
-                    } else when (q.status) {
+                    when (q.status) {
                         // A card as tall as the answer's comes before it, so nothing moves when the answer comes.
                         CardAnswerStatus.Unanswered -> PromptCard(
                             if (q.again) "Back again" else "Your move",
@@ -206,20 +203,8 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                             onPlayed = vm::showLine,
                             tone = c.warn,
                         )
-                        CardAnswerStatus.Correct -> MoveCardView(
-                            atStart = false,
-                            san = q.userPlayedMove?.san,
-                            cls = q.grade,
-                            lostPercent = null,
-                            note = q.lineNote ?: if (q.retry) "That's the move. A retry isn't counted." else "That's the move. You'll see it again ${comesBack(CardRepository.INTERVAL_DAYS[minOf(CardRepository.MAX_BOX, card.box + 1)])}.",
-                            // What your mistake in the game led to, beside what follows the right move.
-                            best = q.gameLine?.let { LineChoice("In the game · ${card.playedSan}", runCatching { MoveClass.valueOf(card.cls).label }.getOrDefault(""), it, on = q.lineOn == LineOn.Game) },
-                            bestPending = q.gameLine == null,
-                            played = LineChoice("Yours", "", q.playedLine, on = q.lineOn == LineOn.Played),
-                            onBest = vm::showGameLine,
-                            onPlayed = vm::showLine,
-                            tone = c.win,
-                        )
+                        // Right: no card. The board is yours, each move graded on it.
+                        CardAnswerStatus.Correct -> Unit
                         CardAnswerStatus.Wrong -> MoveCardView(
                             atStart = false,
                             san = q.userPlayedMove?.san?.ifEmpty { null } ?: card.playedSan,
@@ -236,11 +221,12 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                     }
                     // The note's place is kept from the start, so what is below doesn't jump when it comes.
                     // The line being played out, move by move, the one on the board picked out.
-                    if (!q.playOn) Box(Modifier.fillMaxWidth().heightIn(min = NOTE_SPACE)) { if (q.answered) NoteBox(card.id) }
+                    Box(Modifier.fillMaxWidth().heightIn(min = NOTE_SPACE)) { if (q.answered) NoteBox(card.id) }
                 }
                 }
             }
         }
+    }
     }
 }
 
@@ -264,21 +250,26 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
     when (val q = state) {
         is PuzzleState.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = c.brand) }
         is PuzzleState.AllDone -> Box(Modifier.padding(14.dp)) {
-            EmptyState("Set done", "That's the set. The ones you missed come back today; another set takes the next ones.", action = { RButton("Another set", vm::loadSession, style = ButtonStyle.OnCardSoft) })
+            EmptyState("All done", "That's every puzzle in this practice. The ones you missed come back today.", action = { RButton("Back to the list", vm::loadSession, style = ButtonStyle.OnCardSoft) })
         }
         is PuzzleState.Question -> {
             val puzzle = q.card.puzzle
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Find the best move", style = MaterialTheme.typography.titleMedium, color = c.text)
-                    val place = if (q.status == PuzzleStatus.Solved) "Solved" else "Move ${minOf(q.yourMove, puzzle.yourMoves)} of ${puzzle.yourMoves}"
-                    Text("#${puzzle.seq} · ${puzzle.level} · ${puzzle.rating} · $place", style = MaterialTheme.typography.bodySmall, color = c.muted)
-                }
-            }
-            BoardPanes(footer = {
+            val solved = q.status == PuzzleStatus.Solved
+            val tags = puzzleTags(puzzle.themes)
+            DrillHeader(
+                if (solved) "#${puzzle.seq} · ${puzzle.level} · ${puzzle.rating}" + (tags.takeIf { it.isNotEmpty() }?.let { " · " + it.joinToString(" · ") } ?: "")
+                else "#${puzzle.seq} · ${puzzle.level} · ${puzzle.rating} · Move ${minOf(q.yourMove, puzzle.yourMoves)} of ${puzzle.yourMoves}",
+                solved,
+            )
+            // Yours is the side the opponent's first move left to move.
+            val facing = if (puzzle.fen.split(" ").getOrNull(1) == "b") wrklabs.chess.engine.PieceColor.WHITE else wrklabs.chess.engine.PieceColor.BLACK
+            BoardPanes(chrome = SEATS_CHROME, footer = {
             when (q.status) {
-                PuzzleStatus.Solved -> ActionBar { RButton("Next", vm::next, Modifier.fillMaxWidth(), icon = Icons.AutoMirrored.Filled.ArrowForward) }
-                PuzzleStatus.Wrong -> ActionBar {
+                PuzzleStatus.Solved -> DrillBar {
+                    TakeBack(vm::takeBack, q.freeTrail.isNotEmpty())
+                    RButton("Next", vm::next, Modifier.weight(2f), icon = Icons.AutoMirrored.Filled.ArrowForward, compact = true)
+                }
+                PuzzleStatus.Wrong -> DrillBar {
                     RButton("Show best", vm::showBestLine, Modifier.weight(1f).testTag("show-best"), style = ButtonStyle.Tonal, compact = true)
                     RButton("Retry", vm::retry, Modifier.weight(1f), style = ButtonStyle.Tonal, compact = true)
                     RButton("Next", vm::next, Modifier.weight(1f), compact = true)
@@ -291,6 +282,7 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
                     listOf(EngineArrow(Square.fromName(q.expected.substring(0, 2)), Square.fromName(q.expected.substring(2, 4)), c.win))
                 } else emptyList()
             }
+            BoardWithSeats(drillSeat("White" to "Black", facing.opponent(), q.board, settings), drillSeat("White" to "Black", facing, q.board, settings)) {
             ChessboardView(
                 modifier = boardModifier,
                 board = q.board,
@@ -303,13 +295,14 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
                 coordinates = settings.coordinates,
                 showLegalMoves = settings.showLegalMoves,
                 lastMove = q.lastMove,
+                badge = q.freeMove?.let { m -> q.freeGrade?.let { m.to to it } },
                 highlightLastMove = q.lastMove != null,
                 onSquareClick = vm::onSquareClick,
                 onMove = vm::onDrag,
             )
             q.promotion?.let { PromotionPicker(q.board.turn, vm::choosePromotion, vm::cancelPromotion) }
-            val facing = if (puzzle.fen.split(" ").getOrNull(1) == "b") wrklabs.chess.engine.PieceColor.WHITE else wrklabs.chess.engine.PieceColor.BLACK
             if (q.status != PuzzleStatus.Playing) EvalStrip(q.score, facing) else EvalSpace()
+            }
             }) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (q.status) {
@@ -320,22 +313,8 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
                         q.step > 1 -> PromptCard("Right. Your move again", "Move ${minOf(q.yourMove, puzzle.yourMoves)} of ${puzzle.yourMoves}: keep going.")
                         else -> PromptCard("Your move", "Find the best move and play it on the board.")
                     }
-                    PuzzleStatus.Solved -> MoveCardView(
-                        atStart = false,
-                        san = "Solved" + (puzzleTags(puzzle.themes).takeIf { it.isNotEmpty() }?.let { " · " + it.joinToString(" · ") } ?: ""),
-                        cls = null,
-                        lostPercent = null,
-                        note = q.lineNote ?: if (q.failed) "You missed it on the way, so it comes back today."
-                            else "You'll see it again ${comesBack(CardRepository.INTERVAL_DAYS[minOf(CardRepository.MAX_BOX, q.card.box + 1)])}.",
-                        // Nothing follows a checkmate.
-                        best = if (q.finished) null else q.followLine?.let { LineChoice("What follows", evalLabel(q.followScore), it, on = q.lineOn == LineOn.Follows) },
-                        bestPending = !q.finished && q.followLine == null,
-                        played = LineChoice("Solution", "", q.solutionLine, on = q.lineOn == LineOn.Solution),
-                        onBest = vm::showFollow,
-                        onPlayed = vm::showSolution,
-                        solved = true,
-                        tone = if (q.failed) c.warn else c.win,
-                    )
+                    // Solved: no card. The board is yours, each move graded on it.
+                    PuzzleStatus.Solved -> Unit
                     PuzzleStatus.Wrong -> MoveCardView(
                         atStart = false,
                         san = q.wrongMove?.san?.ifEmpty { null },
@@ -357,65 +336,14 @@ private fun ColumnScope.PuzzleSection(vm: PuzzleViewModel, settings: AppSettings
     }
 }
 
-/** The kinds of training on offer; each is a card on the Train page and opens its own session. */
+/** The kinds of training on offer; each is a card on the home page and opens its own session. */
 enum class Drill(val title: String, val blurb: String) {
     Mistakes("Your mistakes", "Positions from your own games where you went wrong. Find the move you missed."),
     Puzzles("Puzzles", "A bundled set of tactics: new ones and the ones that come back, in sets."),
-    Openings("Openings", "Step through opening lessons, with the ideas behind the moves and the lines you will meet."),
     Play("Play", "A game against Maia, a bot that plays the way people of a rating play, mistakes included. Review it afterwards."),
-    Squares("Squares", "Find, name and colour squares, knight moves and diagonals, in timed sets of ten. The clock gets shorter as you get them right."),
+    Squares("Squares", "Find, name and colour squares, knight moves and diagonals. No clock; stop when you like."),
     Vision("Vision", "Spot attacked and hanging pieces in real positions, and rebuild a position from memory."),
     Notation("Notation", "Read a line in algebraic notation and play it on the board."),
-}
-
-/** Train's front page: one card per kind of training, with what is due in each. */
-@Composable
-private fun TrainHub(due: Int, mistakes: wrklabs.chess.db.CardSummary, puzzles: wrklabs.chess.db.PuzzleSummary, openingsDue: Int, onOpen: (Drill) -> Unit, onAnalysis: () -> Unit, onEditor: () -> Unit, onPicture: () -> Unit, onReload: () -> Unit) {
-    val c = Palette.colors
-    PageHeader(
-        "Train",
-        subtitle = if (due > 0) "$due due today" else "Nothing due today",
-        actions = { IconTap(Icons.Default.Refresh, "Reload", onReload) },
-    )
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Drill.entries.forEach { d ->
-            val (n, status) = when (d) {
-                Drill.Mistakes -> mistakes.due to "${"%,d".format(mistakes.total)} positions · ${mistakes.mastered} learned"
-                Drill.Puzzles -> puzzles.due to "${"%,d".format(puzzles.total)} puzzles · ${puzzles.learned} learned"
-                Drill.Openings -> openingsDue to "Lessons with variations"
-                Drill.Play -> 0 to "600 to 2600, no clock"
-                Drill.Squares -> 0 to "Timed sets of ten"
-                Drill.Vision -> 0 to "Attacked, hanging, recall"
-                Drill.Notation -> 0 to "Lines from real puzzles"
-            }
-            RCard(Modifier.fillMaxWidth(), onClick = { onOpen(d) }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(d.title, style = MaterialTheme.typography.titleMedium, color = c.text)
-                        Spacer(Modifier.height(2.dp))
-                        Text(d.blurb, style = MaterialTheme.typography.bodySmall, color = c.muted)
-                        Spacer(Modifier.height(6.dp))
-                        Text(status, style = MaterialTheme.typography.bodySmall, color = c.muted)
-                    }
-                    if (n > 0) {
-                        Text("$n due", style = MaterialTheme.typography.titleSmall, color = c.brand, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-        SectionLabel("Tools", Modifier.padding(top = 6.dp))
-        for ((title, blurb, open) in listOf(
-            Triple("Analysis board", "Move the pieces freely and see what the engine thinks, or load a game or a position.", onAnalysis),
-            Triple("Board editor", "Set up any position piece by piece, then analyse it or play it against Maia.", onEditor),
-            Triple("Load board from image", "Read a position from a screenshot, a photo or a book diagram, then check it in the editor.", onPicture),
-        )) {
-            RCard(Modifier.fillMaxWidth(), onClick = open) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = c.text)
-                Spacer(Modifier.height(2.dp))
-                Text(blurb, style = MaterialTheme.typography.bodySmall, color = c.muted)
-            }
-        }
-    }
 }
 
 /** The note box's height, kept for it before it shows. */
@@ -452,40 +380,34 @@ internal fun NoteBox(id: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** What the engine made of your last move while playing on: one line, and the full move card when tapped. */
+/** A drill's header: what to do, a line or two on where the position is from, and a check once it is solved. */
 @Composable
-private fun VerdictLine(v: PlayVerdict, onToggle: () -> Unit) {
+private fun DrillHeader(about: String, solved: Boolean) {
     val c = Palette.colors
-    val grade = v.grade
-    if (grade == null) {
-        Text("Checking your move…", style = MaterialTheme.typography.bodySmall, color = c.muted)
-        return
-    }
-    val lost = (v.loss * 100).toInt()
-    val best = v.bestSan?.takeIf { v.bestUci != v.move.uci && lost >= 1 }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onToggle).padding(vertical = 4.dp).testTag("verdict"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ClassBadge(grade, 24.dp)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                buildString {
-                    append(v.move.san).append(" · ").append(grade.label)
-                    if (lost >= 1) append(" · −").append(lost).append("%")
-                    if (best != null) append(". Best was ").append(best)
-                },
-                style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 2, modifier = Modifier.weight(1f),
-            )
-            Icon(if (v.open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (v.open) "Hide details" else "Show details", tint = c.muted)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Find the best move", style = MaterialTheme.typography.titleMedium, color = c.text)
+            Text(about, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        if (v.open) MoveCardView(
-            atStart = false, san = v.move.san, cls = grade, lostPercent = lost.takeIf { it >= 1 }, note = null,
-            best = LineChoice(bestTitle(v.bestSan), evalLabel(v.bestScore), v.bestLine),
-            bestPending = v.bestLine == null,
-            played = if (lost >= 1) LineChoice("Played", "", v.playedLine) else null,
-            onBest = null, onPlayed = {},
-        )
+        if (solved) Icon(Icons.Default.CheckCircle, "Solved", Modifier.padding(start = 10.dp).size(32.dp).testTag("solved"), tint = c.win)
     }
+}
+
+/** A player's row over or under a drill's board: White's name first in [names], and the material count when that is on. */
+private fun drillSeat(names: Pair<String, String>, color: wrklabs.chess.engine.PieceColor, board: wrklabs.chess.model.ChessBoard, settings: AppSettings) =
+    Seat(if (color == wrklabs.chess.engine.PieceColor.WHITE) names.first else names.second, null, color, material = if (settings.showMaterial) materialDiff(board, color) else null)
+
+/** The buttons under a drill's board: as [ActionBar], without the rule above them, all of one height. */
+@Composable
+private fun DrillBar(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+/** ←: takes back the last move made on the board since the position was solved. */
+@Composable
+private fun RowScope.TakeBack(onClick: () -> Unit, enabled: Boolean) {
+    RButton(
+        "", onClick, Modifier.weight(0.6f).fillMaxHeight().semantics { contentDescription = "Take back" },
+        style = ButtonStyle.Tonal, icon = Icons.AutoMirrored.Filled.ArrowBack, enabled = enabled, compact = true,
+    )
 }

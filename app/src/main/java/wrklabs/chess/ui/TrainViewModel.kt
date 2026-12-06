@@ -58,28 +58,15 @@ sealed class TrainState {
          *  position, and what followed the played move (after it). Empty until worked out. */
         val bestMoves: List<String> = emptyList(),
         val playedMoves: List<String> = emptyList(),
-        /** After a right answer: what the move played in the game led to, as text and as the moves after it. */
-        val gameLine: String? = null,
-        val gameMoves: List<String> = emptyList(),
-
         /** Which of the two lines is on the board. */
         val lineOn: LineOn? = null,
         val lastMove: Pair<Square, Square>? = null,
         /** A pawn is on its way to the last rank and the piece to promote to is being asked. */
         val promotion: Pair<Square, Square>? = null,
-        /** After the answer: moves of your own on the board, the engine answering each with its best. Nothing here is scored. */
-        val playOn: Boolean = false,
-        /** The engine is answering your move. */
-        val replying: Boolean = false,
-        /** The positions with you to move, oldest first, for undo while playing on. */
-        val trail: List<Pair<ChessBoard, Pair<Square, Square>?>> = emptyList(),
-        /** The engine's view of the position while playing on (from White's side). */
-        val playScore: Score? = null,
-        /** The board and last move the card had when playing on began, to go back to. */
-        val cardBoard: ChessBoard? = null,
-        val cardLast: Pair<Square, Square>? = null,
-        /** Your last move while playing on, and what the engine made of it: the position it was played in, its grade and what it cost. */
-        val verdict: PlayVerdict? = null,
+        /** Once solved: the moves you have made on the board since, for taking them back, and the last of them with its grade (null while the engine looks). */
+        val freeTrail: List<FreeStep> = emptyList(),
+        val freeMove: Move? = null,
+        val freeGrade: MoveClass? = null,
         /** A second go at the card, from Retry: answered as before, but not counted again. */
         val retry: Boolean = false,
         /** Back in the set after being got wrong a few positions ago (a [retry] too: not counted again). */
@@ -94,23 +81,9 @@ sealed class TrainState {
     }
 }
 
-/** What the engine made of one of your moves while playing on. The grade is null while it is still looking. */
-data class PlayVerdict(
-    val fen: String,
-    val move: Move,
-    val grade: MoveClass? = null,
-    val loss: Double = 0.0,
-    val bestSan: String? = null,
-    val bestUci: String? = null,
-    /** The full card is open, with the lines worked out for it. */
-    val open: Boolean = false,
-    val bestLine: String? = null,
-    val bestScore: Score? = null,
-    val playedLine: String? = null,
-)
 
 /** The two lines a wrong answer can show on the board. */
-enum class LineOn { Best, Played, Game, Solution, Follows }
+enum class LineOn { Best, Played }
 
 enum class CardAnswerStatus {
     Unanswered,
@@ -187,6 +160,20 @@ class TrainViewModel(
     }
 
     /** Back to the list, read again so it shows the answers just given. */
+    /** Reads the counts and the list again without touching a practice: after a review adds new mistakes. */
+    fun refreshSummary() {
+        viewModelScope.launch {
+            _summary.value = cardRepository.getSummary()
+            // The list only once it has been opened: it is every mistake, too much to read for the home page.
+            if (_library.value != null) _library.value = cardRepository.getLibrary()
+        }
+    }
+
+    /** Reads the list: when it opens, not at startup. What was read before shows meanwhile. */
+    fun loadLibrary() {
+        viewModelScope.launch { _library.value = cardRepository.getLibrary() }
+    }
+
     fun loadSession() {
         cancelJobs()
         setNo++
@@ -196,9 +183,19 @@ class TrainViewModel(
         _practising.value = null
         _cards.value = emptyList()
         _trainState.value = TrainState.Loading
+        viewModelScope.launch { _summary.value = cardRepository.getSummary() }
+    }
+
+    /**
+     * A practice from the home page: up to [size] of your mistakes, due again and new split as Settings says, one of each in turn.
+     * Nothing happens when none is waiting.
+     */
+    fun practiseNext(size: Int) {
         viewModelScope.launch {
-            _summary.value = cardRepository.getSummary()
-            _library.value = cardRepository.getLibrary()
+            val now = System.currentTimeMillis()
+            val all = cardRepository.getLibrary()
+            if (all.none { !it.carded || it.due <= now }) return@launch
+            practise("Practice", wrklabs.chess.db.MistakeLibrary.session(all, now, size, wrklabs.chess.Graph.settings.value.mistakesNew))
         }
     }
 
@@ -259,13 +256,13 @@ class TrainViewModel(
     }
 
     private fun cancelJobs() {
-        playJob?.cancel(); scoreJob?.cancel(); judgeJob?.cancel(); checkJob?.cancel(); lineJob?.cancel(); explainJob?.cancel(); boardScoreJob?.cancel()
+        checkJob?.cancel(); lineJob?.cancel(); explainJob?.cancel(); boardScoreJob?.cancel(); gradeJob?.cancel()
     }
 
     fun onSquareClick(sq: Square) {
         val state = _trainState.value as? TrainState.Question ?: return
-        if (state.status != CardAnswerStatus.Unanswered && !state.playOn) return
-        if (state.replying) return
+        // Before the answer, and once it is right (the board is yours then).
+        if (state.status != CardAnswerStatus.Unanswered && state.status != CardAnswerStatus.Correct) return
 
         val selected = state.selectedSquare
         if (selected == null) {
@@ -297,7 +294,7 @@ class TrainViewModel(
     /** A move from the board: a promotion first asks which piece. */
     fun onMove(from: Square, to: Square) {
         val state = _trainState.value as? TrainState.Question ?: return
-        if ((state.status != CardAnswerStatus.Unanswered && !state.playOn) || state.replying) return
+        if (state.status != CardAnswerStatus.Unanswered && state.status != CardAnswerStatus.Correct) return
         if (promotionMoves(state.board, from, to).isNotEmpty()) {
             _trainState.value = state.copy(selectedSquare = null, promotion = from to to)
             return
@@ -320,7 +317,7 @@ class TrainViewModel(
 
     fun onUserMove(move: Move) {
         val state = _trainState.value as? TrainState.Question ?: return
-        if (state.playOn) { if (!state.replying) playOnMove(state, move); return }
+        if (state.status == CardAnswerStatus.Correct) { freeMove(state, move); return }
         if (state.status != CardAnswerStatus.Unanswered) return
 
         val newBoard = state.board.makeMove(move)
@@ -383,10 +380,11 @@ class TrainViewModel(
         }
         _trainState.value = state.copy(
             board = board, selectedSquare = null, userPlayedMove = move, status = status, grade = judged.cls, loss = judged.loss,
-            bestLine = null, bestScore = null, playedLine = null, bestMoves = emptyList(), playedMoves = emptyList(), gameLine = null, gameMoves = emptyList(),
+            bestLine = null, bestScore = null, playedLine = null, bestMoves = emptyList(), playedMoves = emptyList(),
         )
         scoreBoard()
-        explain(state.card, move, status)
+        // A right answer has no card: the board is free from here, each move graded on it.
+        if (status != CardAnswerStatus.Correct) explain(state.card, move, status)
         // A good move that isn't the best is not an answer yet: the card stays as it was. A retry is never counted.
         if (verdict == Verdict.Better || state.retry) return
         viewModelScope.launch {
@@ -399,9 +397,8 @@ class TrainViewModel(
     private var explainJob: Job? = null
 
     /**
-     * The lines for the answer's card, as text and moves: what follows the move just played, always; the engine's better
-     * line after a wrong answer or a good one that isn't the best (shown once asked for); and after a right answer, what
-     * the move played in the game led to.
+     * The lines for the answer's card, as text and moves: what follows the move just played, and the engine's better
+     * line (after a wrong answer, or a good one that isn't the best, where it is shown once asked for).
      */
     private fun explain(card: MistakeCardPuzzle, move: Move, status: CardAnswerStatus) {
         explainJob?.cancel()
@@ -422,20 +419,42 @@ class TrainViewModel(
                 return ShowLine.sanLine(card.fen, listOf(m.uci) + rest) to rest
             }
             after(move)?.let { (text, rest) -> update { it.copy(playedLine = text, playedMoves = rest) } }
-            if (status == CardAnswerStatus.Correct) {
-                val gameMove = ChessBoard.fromFen(card.fen).legalMoves().firstOrNull { it.uci == card.playedUci } ?: return@launch
-                after(gameMove)?.let { (text, rest) -> update { it.copy(gameLine = text, gameMoves = rest) } }
-            } else {
-                search(card.fen, depth, ms)?.let { best ->
-                    val moves = ShowLine.plan(card.fen, best.pv, ShowLine.isMating(best.score, mover), len).map { it.uci }
-                    update { it.copy(bestLine = ShowLine.sanLine(card.fen, moves), bestScore = best.score, bestMoves = moves) }
-                }
+            search(card.fen, depth, ms)?.let { best ->
+                val moves = ShowLine.plan(card.fen, best.pv, ShowLine.isMating(best.score, mover), len).map { it.uci }
+                update { it.copy(bestLine = ShowLine.sanLine(card.fen, moves), bestScore = best.score, bestMoves = moves) }
             }
         }
     }
 
-    /** What the move played in the game led to (after a right answer). */
-    fun showGameLine() = playOut(LineOn.Game)
+    private var gradeJob: Job? = null
+
+    /** A move on the board once the answer is right: played, and graded on its square when the engine has looked. */
+    private fun freeMove(state: TrainState.Question, move: Move) {
+        val before = state.board
+        val board = before.makeMove(move)
+        SoundPlayer.playMove()
+        _trainState.value = state.copy(
+            board = board, selectedSquare = null, promotion = null, lastMove = move.from to move.to,
+            freeTrail = state.freeTrail + FreeStep(before, state.lastMove, state.freeMove, state.freeGrade), freeMove = move, freeGrade = null,
+        )
+        scoreBoard()
+        gradeJob = viewModelScope.launch {
+            val cls = gradeMove(before.toFen(), move) ?: return@launch
+            val now = _trainState.value as? TrainState.Question ?: return@launch
+            if (now.card.id == state.card.id && now.freeMove == move && now.board.toFen() == board.toFen()) _trainState.value = now.copy(freeGrade = cls)
+        }
+    }
+
+    /** Takes back the last move made on the board since the answer. */
+    fun takeBack() {
+        val state = _trainState.value as? TrainState.Question ?: return
+        val step = state.freeTrail.lastOrNull() ?: return
+        _trainState.value = state.copy(
+            board = step.board, lastMove = step.last, freeMove = step.move, freeGrade = step.grade, freeTrail = state.freeTrail.dropLast(1),
+            selectedSquare = null, promotion = null,
+        )
+        scoreBoard()
+    }
 
     /** What followed the move that was played: the engine's best reply to it, played out on the board. */
     fun showLine() = playOut(LineOn.Played)
@@ -449,18 +468,12 @@ class TrainViewModel(
         val ok = when (on) {
             LineOn.Played -> state.answered
             LineOn.Best -> state.status == CardAnswerStatus.Wrong || state.status == CardAnswerStatus.Better
-            LineOn.Game -> state.status == CardAnswerStatus.Correct
-            else -> false
         }
         if (!ok) return
         val card = state.card
         val first = ChessBoard.fromFen(card.fen)
-        // The move the line starts with, already on the board: yours, or the one played in the game; none for the better line.
-        val opening = when (on) {
-            LineOn.Played -> move
-            LineOn.Game -> first.legalMoves().firstOrNull { it.uci == card.playedUci } ?: return
-            else -> null
-        }
+        // The move the line starts with, already on the board: yours; none for the better line.
+        val opening = if (on == LineOn.Played) move else null
         val start = if (opening == null) first else first.makeMove(opening)
         val startFen = start.toFen()
         val mover = if (startFen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
@@ -477,7 +490,7 @@ class TrainViewModel(
                 if (now != null && now.card.id == card.id && now.lineOn == on) _trainState.value = change(now)
             }
             // The moves the card already shows, so the board plays what it says; a search only if they are not worked out yet.
-            val stored = when (on) { LineOn.Best -> state.bestMoves; LineOn.Game -> state.gameMoves; else -> state.playedMoves }
+            val stored = if (on == LineOn.Best) state.bestMoves else state.playedMoves
             val ucis = stored.ifEmpty {
                 val position = search(startFen, ShowLine.depthFor(len, JUDGE_DEPTH), ShowLine.msFor(len, JUDGE_MS))
                 if (position == null) { update { it.copy(lineNote = "The engine had nothing to add here.") }; return@launch }
@@ -503,7 +516,7 @@ class TrainViewModel(
     /** Once answered, the engine's view of the position on the board, for the evaluation bar. */
     private fun scoreBoard() {
         val state = _trainState.value as? TrainState.Question ?: return
-        if (state.status == CardAnswerStatus.Unanswered || state.status == CardAnswerStatus.Checking || state.playOn) return
+        if (state.status == CardAnswerStatus.Unanswered || state.status == CardAnswerStatus.Checking) return
         val fen = state.board.toFen()
         boardScoreJob?.cancel()
         boardScoreJob = viewModelScope.launch {
@@ -511,135 +524,6 @@ class TrainViewModel(
             val now = _trainState.value as? TrainState.Question
             if (now != null && now.card.id == state.card.id && now.board.toFen() == fen) _trainState.value = now.copy(score = score)
         }
-    }
-
-    // ── Playing on after an answer ──
-
-    private var playJob: Job? = null
-
-    /**
-     * Starts playing on, from the position after a right answer (the engine answers first), or from the card's own position after a wrong
-     * one, so the right move can be tried. Only once the card has been answered.
-     */
-    fun playOn() {
-        val state = _trainState.value as? TrainState.Question ?: return
-        if (state.playOn || state.status != CardAnswerStatus.Correct && state.status != CardAnswerStatus.Wrong) return
-        lineJob?.cancel()
-        val start = if (state.status == CardAnswerStatus.Correct) state.board else ChessBoard.fromFen(state.card.fen)
-        val last = if (state.status == CardAnswerStatus.Correct) state.lastMove else state.card.opponentMove()
-        val base = state.copy(
-            playOn = true, board = start, lastMove = last, selectedSquare = null, promotion = null, lineStarted = false, lineOn = null,
-            replying = false, trail = emptyList(), playScore = null, verdict = null, cardBoard = state.board, cardLast = state.lastMove,
-        )
-        _trainState.value = base
-        if (start.turn == userSide(state.card)) { reached(base, start, last) } else engineReplies(base, start)
-    }
-
-    /** The side the card is asked from. */
-    private fun userSide(card: MistakeCardPuzzle) = if (card.fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
-
-    /** A position with you to move is on the board: keep it for undo and ask the engine how it stands. */
-    private fun reached(state: TrainState.Question, board: ChessBoard, last: Pair<Square, Square>?) {
-        _trainState.value = state.copy(board = board, lastMove = last, replying = false, trail = state.trail + (board to last))
-        scorePosition(state.card.id, board)
-    }
-
-    private fun scorePosition(cardId: String, board: ChessBoard) {
-        scoreJob?.cancel()
-        scoreJob = viewModelScope.launch {
-            val score = search(board.toFen())?.score
-            val now = _trainState.value as? TrainState.Question
-            if (now != null && now.card.id == cardId && now.playOn && now.board.toFen() == board.toFen()) _trainState.value = now.copy(playScore = score)
-        }
-    }
-
-    private var scoreJob: Job? = null
-
-    private fun playOnMove(state: TrainState.Question, move: Move) {
-        val board = state.board.makeMove(move)
-        SoundPlayer.playMove()
-        val fen = state.board.toFen()
-        val moved = state.copy(board = board, selectedSquare = null, lastMove = move.from to move.to, replying = true, verdict = PlayVerdict(fen, move))
-        _trainState.value = moved
-        scorePosition(state.card.id, board)
-        engineReplies(moved, board)
-        judgeJob?.cancel()
-        judgeJob = viewModelScope.launch {
-            val judged = judge(fen, move, null)
-            val bestUci = bestCache[fen]?.bestMove
-            val bestSan = bestUci?.let { ReviewService.sanOf(fen, it) }
-            val now = _trainState.value as? TrainState.Question
-            val v = now?.verdict
-            if (now == null || !now.playOn || v == null || v.fen != fen || v.move != move) return@launch
-            _trainState.value = now.copy(verdict = v.copy(grade = judged?.cls ?: MoveClass.GOOD, loss = judged?.loss ?: 0.0, bestSan = bestSan, bestUci = bestUci))
-        }
-    }
-
-    private var judgeJob: Job? = null
-
-    /** Opens or closes the full move card for your last move, working out its two lines the first time. */
-    fun toggleVerdict() {
-        val state = _trainState.value as? TrainState.Question ?: return
-        val v = state.verdict ?: return
-        if (v.grade == null) return
-        _trainState.value = state.copy(verdict = v.copy(open = !v.open))
-        if (v.open || v.bestLine != null) return
-        viewModelScope.launch {
-            val len = wrklabs.chess.Graph.settings.value.lineLength
-            val depth = ShowLine.depthFor(len, JUDGE_DEPTH)
-            val ms = ShowLine.msFor(len, JUDGE_MS)
-            val mover = if (v.fen.split(" ").getOrNull(1) == "b") PieceColor.BLACK else PieceColor.WHITE
-            fun update(change: (PlayVerdict) -> PlayVerdict) {
-                val now = _trainState.value as? TrainState.Question
-                val cur = now?.verdict
-                if (now != null && cur != null && cur.fen == v.fen && cur.move == v.move) _trainState.value = now.copy(verdict = change(cur))
-            }
-            search(v.fen, depth, ms)?.let { best -> update { it.copy(bestLine = ShowLine.lineText(v.fen, best.pv, best.score, mover, len), bestScore = best.score) } }
-            val after = ChessBoard.fromFen(v.fen).makeMove(v.move).toFen()
-            search(after, depth, ms)?.let { a ->
-                val rest = ShowLine.plan(after, a.pv, ShowLine.isMating(a.score, mover.opponent()), len).map { it.uci }
-                update { it.copy(playedLine = ShowLine.sanLine(v.fen, listOf(v.move.uci) + rest)) }
-            }
-        }
-    }
-
-    /** The engine plays its best move in [board], and it is your turn again; when it has none the line is over. */
-    private fun engineReplies(state: TrainState.Question, board: ChessBoard) {
-        _trainState.value = state.copy(replying = true)
-        playJob?.cancel()
-        playJob = viewModelScope.launch {
-            val reply = search(board.toFen())?.bestMove?.let { u -> board.legalMoves().firstOrNull { it.uci == u } }
-            kotlinx.coroutines.delay(400)
-            val now = _trainState.value as? TrainState.Question
-            if (now == null || now.card.id != state.card.id || !now.playOn || now.board.toFen() != board.toFen()) return@launch
-            if (reply == null) { _trainState.value = now.copy(replying = false); return@launch }
-            SoundPlayer.playMove()
-            val next = board.makeMove(reply)
-            reached(now, next, reply.from to reply.to)
-        }
-    }
-
-    /** Takes back your last move and the engine's answer to it. */
-    fun undoPlayOn() {
-        val state = _trainState.value as? TrainState.Question ?: return
-        if (!state.playOn || state.replying || state.trail.size < 2) return
-        playJob?.cancel(); judgeJob?.cancel()
-        val trail = state.trail.dropLast(1)
-        val (board, last) = trail.last()
-        _trainState.value = state.copy(board = board, lastMove = last, selectedSquare = null, promotion = null, trail = trail, playScore = null, verdict = null)
-        scorePosition(state.card.id, board)
-    }
-
-    /** Back to the card as it was when playing on began. */
-    fun endPlayOn() {
-        val state = _trainState.value as? TrainState.Question ?: return
-        if (!state.playOn) return
-        playJob?.cancel(); scoreJob?.cancel(); judgeJob?.cancel()
-        _trainState.value = state.copy(
-            playOn = false, replying = false, trail = emptyList(), playScore = null, verdict = null, selectedSquare = null, promotion = null,
-            board = state.cardBoard ?: state.board, lastMove = state.cardLast,
-        )
-        scoreBoard()
     }
 
     /** "Show best": the best line played on the board from the card's position (after a good move that wasn't the best, it is revealed too). */
@@ -664,7 +548,7 @@ class TrainViewModel(
     }
 
     fun retryCurrentCard() {
-        playJob?.cancel(); scoreJob?.cancel()
+        gradeJob?.cancel()
         checkJob?.cancel()
         lineJob?.cancel()
         explainJob?.cancel()
@@ -680,9 +564,8 @@ class TrainViewModel(
             loss = 0.0,
             lineStarted = false,
             lineNote = null,
-            bestLine = null, bestScore = null, playedLine = null, bestMoves = emptyList(), playedMoves = emptyList(), gameLine = null, gameMoves = emptyList(), lineOn = null,
-            lastMove = state.card.opponentMove(),
-            playOn = false, replying = false, trail = emptyList(), playScore = null, verdict = null, cardBoard = null, cardLast = null,
+            bestLine = null, bestScore = null, playedLine = null, bestMoves = emptyList(), playedMoves = emptyList(), lineOn = null,
+            lastMove = state.card.opponentMove(), freeTrail = emptyList(), freeMove = null, freeGrade = null,
             // A retry isn't counted again.
             retry = true, score = null,
         )

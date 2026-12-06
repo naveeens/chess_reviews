@@ -42,12 +42,20 @@ class BotMindTest {
         assertFalse(BotMind.acceptsDraw(Outlook(0.7f, 0.1f, 0.2f), plies = 40))  // the bot is winning
     }
 
-    @Test fun theLevelMovesOneStepWithAResultAndStaysInRange() {
-        assertEquals(1600, AutoLevel.next(1500, "win"))
-        assertEquals(1400, AutoLevel.next(1500, "loss"))
-        assertEquals(1500, AutoLevel.next(1500, "draw"))
-        assertEquals(2600, AutoLevel.next(2600, "win"))
-        assertEquals(600, AutoLevel.next(600, "loss"))
+    @Test fun aRatedGameMovesTheRatingLikeElo() {
+        // Against an equal Maia, half of K either way; a draw leaves it.
+        assertEquals(1516, AutoLevel.rate(1500, 1500, "win", played = 20))
+        assertEquals(1484, AutoLevel.rate(1500, 1500, "loss", played = 20))
+        assertEquals(1500, AutoLevel.rate(1500, 1500, "draw", played = 20))
+        // The first games move it twice as far.
+        assertEquals(1532, AutoLevel.rate(1500, 1500, "win", played = 0))
+        // Beating a stronger Maia gains more than beating a weaker one; losing to a weaker one costs more.
+        assertTrue(AutoLevel.rate(1500, 1700, "win", 20) - 1500 > AutoLevel.rate(1500, 1300, "win", 20) - 1500)
+        assertTrue(1500 - AutoLevel.rate(1500, 1300, "loss", 20) > 1500 - AutoLevel.rate(1500, 1700, "loss", 20))
+        // A draw with a stronger Maia goes up.
+        assertTrue(AutoLevel.rate(1500, 1700, "draw", 20) > 1500)
+        // Held in Maia's range.
+        assertEquals(2600, AutoLevel.rate(2600, 2600, "win", 20)); assertEquals(600, AutoLevel.rate(600, 600, "loss", 20))
         assertEquals(1500, AutoLevel.snap(1464)); assertEquals(600, AutoLevel.snap(212)); assertEquals(2600, AutoLevel.snap(3100))
     }
 
@@ -58,16 +66,22 @@ class BotMindTest {
         override suspend fun remove(key: String) { m.remove(key) }
     }
 
-    @Test fun theStoreKeepsTheActiveGameResultsLevelAndGames() = runBlocking {
-        val store = PlayStore(MemKv())
-        assertNull(store.active()); assertNull(store.level()); assertTrue(store.results().isEmpty())
+    private class MemShelf : wrklabs.chess.play.PlayedGames {
+        val m = linkedMapOf<String, ImportedGame>()
+        override suspend fun played() = m.values.sortedByDescending { it.date }
+        override suspend fun putPlayed(g: ImportedGame) { m[g.key] = g }
+        override suspend fun clearPlayed() { m.clear() }
+    }
+
+    @Test fun theStoreKeepsTheActiveGameResultsAndGames() = runBlocking {
+        val store = PlayStore(MemKv(), MemShelf())
+        assertNull(store.active()); assertTrue(store.results().isEmpty())
         val rec = PlayRecord("fen", listOf("e2e4", "e7e5"), true, 1500, 1480, 123L, takebacks = 1, hints = 2, auto = true)
         store.saveActive(rec); assertEquals(rec, store.active())
         store.clearActive(); assertNull(store.active())
         repeat(205) { store.addResult(PlayResult(it.toLong(), 1500, 1500, if (it % 3 == 0) "win" else "loss", true)) }
         assertEquals(PlayStore.MAX_RESULTS, store.results().size)
         assertEquals("W4 L6 D0", PlayStore.record(store.results()))
-        store.setLevel(1700); assertEquals(1700, store.level())
         val g = ImportedGame("play:1", "play", "You", "Maia", 1500, 1500, "1-0", "casual", "1. e4 *", 1L)
         store.addGame(g); store.addGame(g.copy(result = "0-1"))
         assertEquals(1, store.games().size); assertEquals("0-1", store.games().single().result)

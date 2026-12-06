@@ -43,10 +43,6 @@ private val CREDITS = listOf(
         "The Standard sound set from the Lichess mobile app: https://github.com/lichess-org/mobile/tree/main/assets/sounds/standard",
     ),
     Credit(
-        "Chess pieces", "GPL v2+ / BSD / GFDL",
-        "The cburnett piece set by Colin M. L. Burnett, as used by Lichess.",
-    ),
-    Credit(
         "Puzzles", "CC0 (public domain)",
         "Positions from the Lichess puzzle database: https://database.lichess.org/#puzzles",
     ),

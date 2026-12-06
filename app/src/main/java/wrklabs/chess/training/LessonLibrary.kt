@@ -64,11 +64,3 @@ fun GameTree.lineTo(nodeId: String): String {
     return out.toString()
 }
 
-/** The id of the card for one position of one lesson chapter: "line:italian.pgn#0:e2e4.e7e5". */
-fun lineCardId(entryKey: String, nodeId: String): String = "line:$entryKey:$nodeId"
-
-/** The chapter key and node id a line card was made for, or null if the id is not one. */
-fun parseLineCardId(id: String): Pair<String, String>? {
-    val parts = id.split(':')
-    return if (parts.size == 3 && parts[0] == "line" && parts[1].isNotEmpty() && parts[2].isNotEmpty()) parts[1] to parts[2] else null
-}

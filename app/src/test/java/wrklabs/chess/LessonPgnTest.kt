@@ -87,7 +87,7 @@ class LessonPgnTest {
     }
 }
 
-/** Every lesson that ships has to be legal from the first move to the last, and have something to say. */
+/** Every line that ships has to be legal from the first move to the last, with moves only: no comments left. */
 class ShippedLessonsTest {
     private val files = java.io.File("src/main/assets/lessons").listFiles { f -> f.extension == "pgn" }.orEmpty().sortedBy { it.name }
 
@@ -95,103 +95,16 @@ class ShippedLessonsTest {
     fun thereAreLessons() = assertTrue(files.isNotEmpty())
 
     @Test
-    fun everyLessonParsesAndIsCommented() {
+    fun everyLineParsesAndHasNoComments() {
         for (file in files) {
             val chapters = LessonPgn.parseAll(file.readText())
             assertTrue("${file.name} has no chapters", chapters.isNotEmpty())
             for (c in chapters) {
                 val nodes = c.tree.nodes.values
                 assertTrue("${file.name}: ${c.title} has no moves", nodes.size > 10)
-                assertTrue("${file.name}: ${c.title} has no comments", nodes.count { !it.comment.isNullOrBlank() } >= 5)
+                assertTrue("${file.name}: ${c.title} still has comments", nodes.all { it.comment.isNullOrBlank() })
                 assertTrue("${file.name}: ${c.title} has no variations", nodes.any { it.children.size > 1 })
             }
         }
-    }
-}
-
-class LessonPracticeTest {
-    private val tree = LessonPgn.parseAll(
-        "[Event \"x\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 (3... Nf6 4. Ng5) 4. c3 (4. b4 Bxb4 5. c3) 4... Nf6 *"
-    ).single().tree
-
-    private fun white(seed: Int = 1) = wrklabs.chess.training.LessonPractice(tree, wrklabs.chess.engine.PieceColor.WHITE, kotlin.random.Random(seed))
-
-    @Test
-    fun yourRightMoveBringsTheOpponentsReply() {
-        val p = white()
-        var s = p.start()
-        assertEquals(ROOT_ID, s.nodeId)
-        val r = p.play(s, "e2", "e4") as wrklabs.chess.training.PracticeResult.Correct
-        s = r.state
-        assertEquals(listOf("e4", "e5"), s.played.map { it.san })
-        assertEquals("e2e4.e7e5", s.nodeId)
-    }
-
-    @Test
-    fun aMoveNotInTheLessonIsWrongAndSaysWhatWasWanted() {
-        val p = white()
-        val s = (p.play(p.start(), "e2", "e4") as wrklabs.chess.training.PracticeResult.Correct).state
-        val w = p.play(s, "d2", "d4") as wrklabs.chess.training.PracticeResult.Wrong
-        assertEquals("Nf3", w.expected.san)
-        assertEquals(1, w.state.mistakes)
-        assertEquals(1, w.state.triesHere)
-        assertEquals(s.nodeId, w.state.nodeId)
-    }
-
-    @Test
-    fun anyOfTheLessonsMovesIsRightWhereThereIsAChoice() {
-        val p = white()
-        val atMove4 = wrklabs.chess.training.PracticeState(nodeId = "e2e4.e7e5.g1f3.b8c6.f1c4.f8c5")
-        for ((f, t) in listOf("c2" to "c3", "b2" to "b4")) assertTrue(p.play(atMove4, f, t) is wrklabs.chess.training.PracticeResult.Correct)
-        assertTrue(p.play(atMove4, "d2", "d3") is wrklabs.chess.training.PracticeResult.Wrong)
-    }
-
-    @Test
-    fun successiveRunsTakeDifferentBranches() {
-        val p = white(7)
-        fun run(prev: wrklabs.chess.training.PracticeState?): wrklabs.chess.training.PracticeState {
-            var s = p.start(prev)
-            while (!s.finished) {
-                val m = p.expected(s)!!
-                s = (p.play(s, m.from!!, m.to!!) as wrklabs.chess.training.PracticeResult.Correct).state
-            }
-            return s
-        }
-        val first = run(null)
-        val second = run(first)
-        // The two runs reach different ends, since the opponent had two choices at move 3 and picks the unseen one.
-        assertTrue(first.nodeId != second.nodeId)
-    }
-
-    @Test
-    fun playingBlackLetsTheOpponentOpen() {
-        val p = wrklabs.chess.training.LessonPractice(tree, wrklabs.chess.engine.PieceColor.BLACK, kotlin.random.Random(1))
-        val s = p.start()
-        assertEquals(listOf("e4"), s.played.map { it.san })
-    }
-
-    @Test
-    fun theRunEndsWhenTheLessonDoes() {
-        val p = white()
-        var s = p.start()
-        var guard = 0
-        while (!s.finished && guard++ < 20) { val m = p.expected(s)!!; s = (p.play(s, m.from!!, m.to!!) as wrklabs.chess.training.PracticeResult.Correct).state }
-        assertTrue(s.finished)
-    }
-}
-
-class LineCardIdTest {
-    @Test
-    fun anIdRoundTrips() {
-        val id = wrklabs.chess.training.lineCardId("italian.pgn#0", "e2e4.e7e5")
-        assertEquals("italian.pgn#0" to "e2e4.e7e5", wrklabs.chess.training.parseLineCardId(id))
-        assertEquals("root", wrklabs.chess.training.parseLineCardId(wrklabs.chess.training.lineCardId("x.pgn#1", "root"))?.second)
-    }
-
-    @Test
-    fun otherIdsAreNotLineCards() {
-        assertEquals(null, wrklabs.chess.training.parseLineCardId("abc123#7"))
-        assertEquals(null, wrklabs.chess.training.parseLineCardId("line:onlytwo"))
-        assertEquals(null, wrklabs.chess.training.parseLineCardId("line::x"))
     }
 }

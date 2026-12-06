@@ -27,6 +27,6 @@ object Human {
         if (h.playedWasTop) "The most common move at ${h.elo} (${share(h.playedShare)})"
         else "${share(h.playedShare)} play this at ${h.elo} · ${share(h.topShare)} play $topSan"
 
-    /** The rating to play opponents at: the average of the latest rated games (most recent first), 1500 for someone with none. */
-    fun userElo(ratings: List<Int?>): Int = ratings.filterNotNull().take(20).let { r -> if (r.isEmpty()) 1500 else clampElo(r.average().roundToInt()) }
+    /** Your rating, as you gave it (in the introduction or in Settings): the app does not guess it. */
+    fun yourElo(): Int = wrklabs.chess.Graph.settings.value.rating
 }

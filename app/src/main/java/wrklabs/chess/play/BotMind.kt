@@ -44,19 +44,24 @@ object BotMind {
     fun acceptsDraw(outlook: Outlook, plies: Int): Boolean = plies >= MIN_PLIES && outlook.expected <= 0.55f
 }
 
-/** The level to play the next game at. */
+/** Maia plays at your rating, and a rated game moves your rating the way Elo does. */
 object AutoLevel {
     const val MIN = 600
     const val MAX = 2600
     const val STEP = 100
+    /** How far one game can move the rating: more over the first [EARLY_GAMES], so a rough first guess settles quickly. */
+    const val K = 32
+    const val K_EARLY = 64
+    const val EARLY_GAMES = 10
 
-    /** After a game: a win moves it up a step, a loss down a step, a draw leaves it. [result] is "win", "loss" or "draw" for the user. */
-    fun next(level: Int, result: String): Int = when (result) {
-        "win" -> level + STEP
-        "loss" -> level - STEP
-        else -> level
-    }.coerceIn(MIN, MAX)
+    /** Your rating after a rated game against Maia at [maia]. [result] is "win", "loss" or "draw" for you; [played] is how many rated games came before. */
+    fun rate(rating: Int, maia: Int, result: String, played: Int): Int {
+        val score = when (result) { "win" -> 1.0; "loss" -> 0.0; else -> 0.5 }
+        val expected = 1.0 / (1.0 + Math.pow(10.0, (maia - rating) / 400.0))
+        val k = if (played < EARLY_GAMES) K_EARLY else K
+        return (rating + Math.round(k * (score - expected)).toInt()).coerceIn(MIN, MAX)
+    }
 
-    /** A rating rounded to the steps the slider has. */
+    /** A rating rounded to the steps the slider has: the level Maia plays at. */
     fun snap(rating: Int): Int = (Math.round(rating / STEP.toDouble()).toInt() * STEP).coerceIn(MIN, MAX)
 }

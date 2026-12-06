@@ -9,7 +9,8 @@ import wrklabs.chess.db.MistakeFilter
 import wrklabs.chess.db.MistakeLibrary
 import wrklabs.chess.db.MistakeSort
 import wrklabs.chess.db.Phase
-import wrklabs.chess.settings.PractiseOrder
+import wrklabs.chess.settings.mixed
+import wrklabs.chess.settings.pick
 import wrklabs.chess.ui.dueLabel
 
 class MistakeLibraryTest {
@@ -60,8 +61,10 @@ class MistakeLibraryTest {
         val all = listOf(due, later, fresh, older, freshDear)
         // Mixed: due and new by turns, each in its own order.
         assertEquals(listOf("older", "dear", "due", "fresh"), MistakeLibrary.session(all, now))
-        assertEquals(listOf("older", "due", "dear", "fresh"), MistakeLibrary.session(all, now, order = PractiseOrder.DUE_FIRST))
-        assertEquals(listOf("dear", "fresh", "older", "due"), MistakeLibrary.session(all, now, order = PractiseOrder.NEW_FIRST))
+        // The share of new: none, or all; short of one kind, the other makes up the number.
+        assertEquals(listOf("older", "due"), MistakeLibrary.session(all, now, size = 2, newShare = 0))
+        assertEquals(listOf("dear", "fresh"), MistakeLibrary.session(all, now, size = 2, newShare = 100))
+        assertEquals(listOf("older", "dear", "due", "fresh"), MistakeLibrary.session(all, now, size = 4, newShare = 0))
         assertEquals(listOf("older", "dear"), MistakeLibrary.session(all, now, size = 2))
         // Endless: all of them.
         assertEquals(4, MistakeLibrary.session(all, now, size = 0).size)
@@ -81,8 +84,24 @@ class MistakeLibraryTest {
 
     @Test
     fun mixedAlternatesUntilOneRunsOut() {
-        assertEquals(listOf("d1", "n1", "d2", "n2", "n3", "n4"), PractiseOrder.MIXED.arrange(listOf("d1", "d2"), listOf("n1", "n2", "n3", "n4")))
-        assertEquals(listOf("d1", "n1", "d2", "d3"), PractiseOrder.MIXED.arrange(listOf("d1", "d2", "d3"), listOf("n1")))
-        assertEquals(listOf("n1"), PractiseOrder.MIXED.arrange(emptyList(), listOf("n1")))
+        assertEquals(listOf("d1", "n1", "d2", "n2", "n3", "n4"), mixed(listOf("d1", "d2"), listOf("n1", "n2", "n3", "n4")))
+        assertEquals(listOf("d1", "n1", "d2", "d3"), mixed(listOf("d1", "d2", "d3"), listOf("n1")))
+        assertEquals(listOf("n1"), mixed(emptyList(), listOf("n1")))
+    }
+
+    @Test
+    fun theSplitTakesItsShareOfTheGoal() {
+        val due = (1..20).map { "d$it" }
+        val fresh = (1..20).map { "n$it" }
+        // 30% of 10 new: 3 new, 7 repeats, by turns.
+        assertEquals(listOf("d1", "n1", "d2", "n2", "d3", "n3", "d4", "d5", "d6", "d7"), pick(due, fresh, 10, 30))
+        // Rounded: 25% of 10 is 3 new.
+        assertEquals(3, pick(due, fresh, 10, 25).count { it.startsWith("n") })
+        // Only 2 repeats waiting: 8 new make up the 10.
+        assertEquals(8, pick(due.take(2), fresh, 10, 30).count { it.startsWith("n") })
+        // Fewer than the goal in all: every one of them.
+        assertEquals(5, pick(due.take(2), fresh.take(3), 10, 50).size)
+        // Endless: all of them.
+        assertEquals(40, pick(due, fresh, 0, 30).size)
     }
 }

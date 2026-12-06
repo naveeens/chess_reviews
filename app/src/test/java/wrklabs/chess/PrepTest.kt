@@ -110,4 +110,82 @@ class PrepTest {
         assertEquals(PrepPhase.Done, Prepper.status(stonewall, game).phase)
         assertEquals(PrepPhase.On, Prepper.status(stonewall, game.dropLast(1)).phase)
     }
+
+    // ── Book moves beside a line's own ──
+
+    private val theory: wrklabs.chess.play.Theory by lazy {
+        val data = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString<wrklabs.chess.classifier.BookData>(java.io.File("src/main/assets/openings.json").readText())
+        fun key(fen: String) = fen.split(' ').take(3).joinToString(" ")
+        wrklabs.chess.play.Theory({ data.positions.containsKey(key(it)) }, { f -> data.positions[key(f)]?.takeIf { it >= 0 }?.let { data.names[it] } })
+    }
+    private fun everyMove(at: List<wrklabs.chess.model.Move>): Map<String, Float> {
+        val b = PlayGame.replay(at.map { it.uci }).board
+        return b.legalMoves().associate { it.uci to 0.1f }
+    }
+
+    @Test
+    fun maiasFirstMoveIsTheLinesEvenWithTheBook() {
+        val asBlack = italian.copy(userWhite = false)
+        val w = Prepper.lineMoves(asBlack, moves(), everyMove(moves()).keys, emptyMap(), theory, everyMove(moves()))
+        assertEquals(setOf("e2e4"), w.keys)
+    }
+
+    @Test
+    fun theBookAddsMovesOfTheSameOpeningOnly() {
+        // Maia is Black after 3.Bc4: the line has Bc5 and Nf6; the book adds other Italian moves, like the Hungarian 3...Be7.
+        val at = moves("e2e4", "e7e5", "g1f3", "b8c6", "f1c4")
+        val w = Prepper.lineMoves(italian, at, everyMove(at).keys, emptyMap(), theory, everyMove(at))
+        assertEquals(1f, w["f8c5"]); assertEquals(1f, w["g8f6"])
+        assertEquals(Prepper.THEORY_WEIGHT, w["f8e7"])
+        assertTrue(w.keys.all { u -> val f = PlayGame.replay(at.map { it.uci } + u).board.toFen(); theory.isBook(f) })
+        // Maia as White after 2...Nc6: the Ruy Lopez and the Scotch are other openings, not the Italian.
+        val asBlack = italian.copy(userWhite = false)
+        val at2 = moves("e2e4", "e7e5", "g1f3", "b8c6")
+        val w2 = Prepper.lineMoves(asBlack, at2, everyMove(at2).keys, emptyMap(), theory, everyMove(at2))
+        assertTrue(w2.toString(), "f1c4" in w2)
+        assertFalse(w2.toString(), "f1b5" in w2 || "d2d4" in w2)
+        // After 1.e4 e5 the book has 2.Qh5, a King's Pawn Game; this line goes on to the Italian, so it is not one of them.
+        val at3 = moves("e2e4", "e7e5")
+        val w3 = Prepper.lineMoves(asBlack, at3, everyMove(at3).keys, emptyMap(), theory, everyMove(at3))
+        assertFalse(w3.toString(), "d1h5" in w3)
+    }
+
+    @Test
+    fun aMoveFewWouldPlayIsNotAdded() {
+        val at = moves("e2e4", "e7e5", "g1f3", "b8c6", "f1c4")
+        val odds = everyMove(at).mapValues { (u, _) -> if (u == "f8e7") 0.01f else 0.1f }
+        assertFalse("f8e7" in Prepper.lineMoves(italian, at, odds.keys, emptyMap(), theory, odds))
+    }
+
+    @Test
+    fun offTheLineMaiaKeepsToTheBook() {
+        // The user leaves the line with 4.d3; Maia's answers are all book moves in the Italian.
+        val at = moves("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "d2d3")
+        val w = Prepper.lineMoves(italian, at, everyMove(at).keys, emptyMap(), theory, everyMove(at))
+        assertTrue(w.toString(), w.isNotEmpty())
+        assertTrue(w.keys.all { u -> theory.isBook(PlayGame.replay(at.map { it.uci } + u).board.toFen()) })
+    }
+
+    @Test
+    fun aSystemTurnedRoundIsYoursAndMaiaAnswersFromTheBook() {
+        val london = system("sys:london").playedAs(true)
+        assertTrue(london.userWhite); assertTrue(london.setup.isEmpty())
+        assertEquals("", Prepper.status(london, moves("d2d4")).text)
+        // After 1.d4 d5 2.Bf4 Maia, now Black, plays book moves only.
+        val at = moves("d2d4", "d7d5", "c1f4")
+        val w = Prepper.lineMoves(london, at, everyMove(at).keys, emptyMap(), theory, everyMove(at))
+        assertTrue(w.toString(), w.isNotEmpty())
+        assertTrue(w.keys.all { u -> theory.isBook(PlayGame.replay(at.map { it.uci } + u).board.toFen()) })
+        // The same side as usual leaves it as it was.
+        assertEquals(system("sys:london"), system("sys:london").playedAs(false))
+    }
+
+    @Test
+    fun aTreeSystemTurnedRoundKeepsItsMoves() {
+        val caro = PrepSystems.all.first { it.tree != null }
+        val turned = caro.playedAs(!caro.userWhite)
+        assertEquals(caro.tree, turned.tree)
+        assertEquals(!caro.userWhite, turned.userWhite)
+    }
 }

@@ -10,9 +10,9 @@ import wrklabs.chess.training.LessonEntry
 import wrklabs.chess.training.LessonPgn
 
 /**
- * An opening Maia keeps to in a game, so the user can practise against it. Either a [tree] of lines (a lesson, or one of the
+ * An opening Maia keeps to in a game, so the user can practise against it. Either a [tree] of lines (an opening line, or one of the
  * defences Maia knows) or a [setup], the squares a system puts its pieces on in about the order it does, with the moves to
- * get there left to Maia. [userWhite] is the side the user plays. [yours] is set for the user's own lines, a lesson, where
+ * get there left to Maia. [userWhite] is the side the user plays. [yours] is set for the opening lines (shipped or saved), where
  * leaving the line is worth a word.
  */
 data class Prep(
@@ -25,6 +25,17 @@ data class Prep(
     /** A line of what it is, for the setup screen. */
     val about: String = "",
 ) {
+    /**
+     * This opening with the user on the [white] side. A tree plays as it is from either side. A set-up turned round is the
+     * user's to play, so Maia has no squares to aim for and answers from the book.
+     */
+    fun playedAs(white: Boolean): Prep = when {
+        white == userWhite -> this
+        tree != null && yours -> copy(userWhite = white)
+        tree != null -> copy(userWhite = white, about = "You play the $title; Maia keeps to its lines, now and then to other book moves.")
+        else -> copy(userWhite = white, setup = emptyList(), about = "You play the $title; Maia answers with book moves.")
+    }
+
     val startFen: String get() = tree?.nodes?.get(ROOT_ID)?.fen ?: ChessBoard.DEFAULT_FEN
     val userColor: PieceColor get() = if (userWhite) PieceColor.WHITE else PieceColor.BLACK
     val botColor: PieceColor get() = userColor.opponent()
@@ -34,10 +45,13 @@ data class Prep(
 
         fun of(entry: LessonEntry) = Prep(
             LESSON + entry.key, entry.title, entry.side == PieceColor.WHITE, tree = entry.chapter.tree, yours = true,
-            about = "Maia answers with the lesson's moves, picking the lines you have met least.",
+            about = "Maia keeps to the line, now and then to other book moves in the same opening, leaning to what you have met least.",
         )
     }
 }
+
+/** The opening book, as the prep sees it: whether a position is in it, and what it is called. */
+class Theory(val isBook: (String) -> Boolean, val nameAt: (String) -> String?)
 
 enum class PrepPhase { On, Done, LeftByYou, LeftByMaia }
 
@@ -58,9 +72,15 @@ object Prepper {
     const val SETUP_PLIES = 24
     /** How many of a set-up's squares, the next ones in its order, Maia aims for at a time. */
     const val SETUP_WINDOW = 4
+    /** A move from the book beside a line's own: wanted at this weight, against 1 for a line move not yet met. */
+    const val THEORY_WEIGHT = 0.5f
+    /** And only one that at least this share of players at Maia's rating would play, so the book's oddities stay out. */
+    const val THEORY_MIN = 0.05f
 
     /** Where [moves] (from the prep's start) leave the game with [prep]. */
     fun status(prep: Prep, moves: List<Move>): PrepStatus {
+        // A set-up the user plays has nothing to report.
+        if (prep.tree == null && prep.setup.isEmpty()) return PrepStatus(PrepPhase.Done, moves.size, "")
         val tree = prep.tree ?: return setupStatus(prep, moves)
         var node = tree.nodes.getValue(ROOT_ID)
         for ((i, m) in moves.withIndex()) {
@@ -92,8 +112,8 @@ object Prepper {
     }
 
     /** Maia's odds for its move after [moves], shifted towards the prep. [probs] are Maia's, by uci; [seen] counts how often each line has come up. */
-    fun weigh(prep: Prep, moves: List<Move>, probs: Map<String, Float>, seen: Map<String, Int> = emptyMap()): Map<String, Float> {
-        val line = lineMoves(prep, moves, probs.keys, seen)
+    fun weigh(prep: Prep, moves: List<Move>, probs: Map<String, Float>, seen: Map<String, Int> = emptyMap(), theory: Theory? = null): Map<String, Float> {
+        val line = lineMoves(prep, moves, probs.keys, seen, theory, probs)
         if (line.isEmpty()) return probs
         val inLine = line.keys.sumOf { (probs[it] ?: 0f).toDouble() }.toFloat()
         if (inLine < PLAUSIBLE) return probs
@@ -109,18 +129,44 @@ object Prepper {
 
     /**
      * The prep's moves for Maia now, as uci to a weight for the ones met less; empty when it has none (the user's turn, off
-     * the line, the set-up done). [legal] are the moves there are.
+     * the line and out of the book, the set-up done). [legal] are the moves there are.
+     * With [theory], a line also lets Maia play the book's other moves in the same opening, where enough players ([probs])
+     * would, and keeps it to the book once it has left the line.
      */
-    internal fun lineMoves(prep: Prep, moves: List<Move>, legal: Set<String>, seen: Map<String, Int>): Map<String, Float> {
+    internal fun lineMoves(
+        prep: Prep, moves: List<Move>, legal: Set<String>, seen: Map<String, Int>,
+        theory: Theory? = null, probs: Map<String, Float> = emptyMap(),
+    ): Map<String, Float> {
         val fens = fensOf(prep.startFen, moves) ?: return emptyMap()
         val board = ChessBoard.fromFen(fens.last())
         if (board.turn != prep.botColor) return emptyMap()
         val tree = prep.tree
         if (tree != null) {
-            val node = nodeOf(prep, moves)?.let { tree.nodes[it] } ?: return emptyMap()
-            return node.children.mapNotNull { tree.nodes[it] }.filter { it.uci in legal }.associate { it.uci!! to 1f / (1 + (seen[it.id] ?: 0)) }
+            val node = nodeOf(prep, moves)?.let { tree.nodes[it] }
+            val own = node?.children.orEmpty().mapNotNull { tree.nodes[it] }.filter { it.uci in legal }.associate { it.uci!! to 1f / (1 + (seen[it.id] ?: 0)) }
+            if (theory == null || moves.size >= SETUP_PLIES) return own
+            // The openings a book move may lead to: in the line, the ones the line goes on to (so after 1.e4 e5 an Italian
+            // stays an Italian, not any King's Pawn Game); off it, the one the game is in.
+            val here = fens.asReversed().firstNotNullOfOrNull { theory.nameAt(it) }?.let(::familyOf)
+            val families = if (node != null) descendants(tree, node.id).mapNotNull { theory.nameAt(it.fen)?.let(::familyOf) }.toSet().ifEmpty { setOfNotNull(here) }
+                else if (theory.isBook(fens.last())) setOfNotNull(here) else emptySet()
+            if (families.isEmpty()) return own
+            val more = board.legalMoves().filter { m ->
+                m.uci in legal && m.uci !in own && (probs[m.uci] ?: 0f) >= THEORY_MIN &&
+                    board.makeMove(m).toFen().let { f -> theory.isBook(f) && (theory.nameAt(f)?.let(::familyOf) ?: here) in families }
+            }.associate { it.uci to THEORY_WEIGHT }
+            return own + more
         }
         if (moves.size >= SETUP_PLIES) return emptyMap()
+        // A set-up the user plays: Maia answers with the book's moves in the opening the game is in.
+        if (prep.setup.isEmpty()) {
+            if (theory == null || !theory.isBook(fens.last())) return emptyMap()
+            val here = fens.asReversed().firstNotNullOfOrNull { theory.nameAt(it) }?.let(::familyOf) ?: return emptyMap()
+            return board.legalMoves().filter { m ->
+                m.uci in legal && (probs[m.uci] ?: 0f) >= THEORY_MIN &&
+                    board.makeMove(m).toFen().let { f -> theory.isBook(f) && (theory.nameAt(f)?.let(::familyOf) ?: here) == here }
+            }.associate { it.uci to 1f }
+        }
         val todo = prep.setup.filterNot { item -> fens.any { placed(item, ChessBoard.fromFen(it), prep.botColor) } }.take(Prepper.SETUP_WINDOW).filter { item -> after(item)?.let { first -> fens.any { placed(first, ChessBoard.fromFen(it), prep.botColor) } } ?: true }
         if (todo.isEmpty()) return emptyMap()
         return board.legalMoves().filter { it.uci in legal && todo.any { item -> reaches(item, board, it) } }.associate { it.uci to 1f }
@@ -169,6 +215,16 @@ object Prepper {
 
     private fun sq(name: String) = wrklabs.chess.model.Square.fromName(name)
 
+    private fun descendants(tree: wrklabs.chess.model.GameTree, id: String): List<wrklabs.chess.model.MoveNode> {
+        val out = mutableListOf<wrklabs.chess.model.MoveNode>()
+        val stack = ArrayDeque(tree.nodes[id]?.children.orEmpty())
+        while (stack.isNotEmpty()) tree.nodes[stack.removeLast()]?.let { out += it; stack.addAll(it.children) }
+        return out
+    }
+
+    /** "Italian Game" from "C53 Italian Game: Classical Variation". */
+    internal fun familyOf(name: String): String = name.substringAfter(' ').substringBefore(':').trim()
+
     private fun fensOf(start: String, moves: List<Move>): List<String>? {
         val out = mutableListOf(start)
         var b = ChessBoard.fromFen(start)
@@ -188,7 +244,7 @@ object Prepper {
     private fun moveCount(plies: Int): String { val n = (plies + 1) / 2; return "$n move${if (n == 1) "" else "s"}" }
 }
 
-/** The systems Maia can be asked to play, beside the user's lessons. */
+/** The systems Maia can be asked to play, beside the opening lines. */
 object PrepSystems {
     val all: List<Prep> by lazy {
         listOf(

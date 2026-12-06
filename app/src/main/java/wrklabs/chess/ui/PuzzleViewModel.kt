@@ -12,6 +12,7 @@ import wrklabs.chess.db.CardRepository
 import wrklabs.chess.db.PuzzleCard
 import wrklabs.chess.db.PuzzleRepository
 import wrklabs.chess.db.PuzzleSummary
+import wrklabs.chess.classifier.MoveClass
 import wrklabs.chess.model.ChessBoard
 import wrklabs.chess.model.Move
 import wrklabs.chess.model.PieceType
@@ -56,17 +57,11 @@ sealed class PuzzleState {
         val again: Boolean = false,
         /** Once solved or missed, the engine's view of the position on the board, for the evaluation bar. */
         val score: wrklabs.chess.engine.Score? = null,
-        /** Once solved: the position it ended in and the move that got there, and the engine's play on from there. */
-        val solvedFen: String? = null,
-        val solvedLast: Pair<Square, Square>? = null,
-        val followLine: String? = null,
-        val followScore: wrklabs.chess.engine.Score? = null,
-        val followMoves: List<String> = emptyList(),
-        /** The solved position is checkmate (or stalemate): nothing follows it. */
-        val finished: Boolean = false,
+        /** Once solved: the moves you have made on the board since, for taking them back, and the last of them with its grade (null while the engine looks). */
+        val freeTrail: List<FreeStep> = emptyList(),
+        val freeMove: Move? = null,
+        val freeGrade: MoveClass? = null,
     ) : PuzzleState() {
-        /** The whole puzzle as text, from its first position: the opponent's move that sets it, then the solution. */
-        val solutionLine: String get() = ShowLine.sanLine(card.puzzle.fen, card.puzzle.moves)
         /** The move the puzzle wants next. */
         val expected: String get() = card.puzzle.moves[step]
         /** Which of your moves this is, counting from 1. */
@@ -98,19 +93,65 @@ class PuzzleViewModel(
 
     private var replyJob: Job? = null
 
+    /** The practice going on, by name, or null while the list shows. */
+    private val _practising = MutableStateFlow<String?>(null)
+    val practising: StateFlow<String?> = _practising.asStateFlow()
+
+    /** Every puzzle of the set with how it is doing, for the list; null while it is read. */
+    private val _library = MutableStateFlow<List<wrklabs.chess.db.PuzzleEntry>?>(null)
+    val library: StateFlow<List<wrklabs.chess.db.PuzzleEntry>?> = _library.asStateFlow()
+
+    private val _filter = MutableStateFlow(wrklabs.chess.db.PuzzleFilter())
+    val filter: StateFlow<wrklabs.chess.db.PuzzleFilter> = _filter.asStateFlow()
+    fun setFilter(f: wrklabs.chess.db.PuzzleFilter) { _filter.value = f }
+
     init {
         loadSession()
     }
 
+    /** Reading a set: a newer one asked for cancels it, so a practice from home is never replaced by the endless one. */
+    private var loadJob: Job? = null
+
+    /** Back to the list: what each puzzle is doing read again, and no practice going on. */
     fun loadSession() {
         replyJob?.cancel()
         lineJob?.cancel()
-        viewModelScope.launch {
+        gradeJob?.cancel()
+        loadJob?.cancel()
+        _practising.value = null
+        _progress.value = null
+        loadJob = viewModelScope.launch { _summary.value = puzzles.summary() }
+    }
+
+    /** Reads the list: when it opens, not at startup, as it is every puzzle of the set. What was read before shows meanwhile. */
+    fun loadLibrary() {
+        viewModelScope.launch { _library.value = puzzles.library() }
+    }
+
+    /** Practises these puzzles now, due or not, in this order: endless ones go on until you stop. Results count as usual. */
+    fun practise(name: String, cards: List<wrklabs.chess.db.PuzzleCard>, endless: Boolean = true) {
+        replyJob?.cancel()
+        lineJob?.cancel()
+        gradeJob?.cancel()
+        loadJob?.cancel()
+        _practising.value = name
+        this.endless = endless
+        queue = cards.map { it to false }
+        index = 0
+        show()
+    }
+
+    /** A practice from the home page: up to [size] puzzles, due again and new split as Settings says, one of each in turn, then it ends. */
+    fun practiseNext(size: Int) {
+        replyJob?.cancel()
+        lineJob?.cancel()
+        loadJob?.cancel()
+        _practising.value = "Practice"
+        loadJob = viewModelScope.launch {
             _state.value = PuzzleState.Loading
             _summary.value = puzzles.summary()
-            val s = wrklabs.chess.Graph.settings.value
-            endless = s.practiseSize == 0
-            queue = puzzles.session(s.practiseSize, s.practiseOrder).map { it to false }
+            endless = false
+            queue = puzzles.session(size, wrklabs.chess.Graph.settings.value.puzzlesNew, near = wrklabs.chess.maia.Human.yourElo()).map { it to false }
             index = 0
             show()
         }
@@ -141,7 +182,8 @@ class PuzzleViewModel(
 
     fun onSquareClick(sq: Square) {
         val q = _state.value as? PuzzleState.Question ?: return
-        if (q.status != PuzzleStatus.Playing || q.replying) return
+        // While solving, and once solved (the board is yours then).
+        if (q.status == PuzzleStatus.Wrong || q.replying) return
         val selected = q.selectedSquare
         val own = q.board.getPiece(sq)?.takeIf { it.color == q.board.turn }
         if (selected == null) {
@@ -157,7 +199,7 @@ class PuzzleViewModel(
 
     fun onDrag(from: Square, to: Square) {
         val q = _state.value as? PuzzleState.Question ?: return
-        if (q.status != PuzzleStatus.Playing || q.replying) return
+        if (q.status == PuzzleStatus.Wrong || q.replying) return
         val candidates = q.board.legalMoves().filter { it.from == from && it.to == to }
         if (promotionMoves(q.board, from, to).isNotEmpty()) {
             _state.value = q.copy(selectedSquare = null, promotion = from to to)
@@ -180,6 +222,7 @@ class PuzzleViewModel(
     }
 
     private fun play(q: PuzzleState.Question, move: Move) {
+        if (q.status == PuzzleStatus.Solved) { freeMove(q, move); return }
         val after = q.board.makeMove(move)
         val mates = after.isCheckmate()
         if (move.uci != q.expected && !mates) {
@@ -217,30 +260,41 @@ class PuzzleViewModel(
         }
     }
 
-    /** The puzzle is solved on [q]'s board: keep that position, and work out what the engine plays on from it. */
+    /** The puzzle is solved on [q]'s board: from here the board is yours, each move graded on it. */
     private fun solved(q: PuzzleState.Question) {
-        val end = q.board
-        val over = end.isCheckmate() || end.isStalemate()
-        _state.value = q.copy(status = PuzzleStatus.Solved, solvedFen = end.toFen(), solvedLast = q.lastMove, finished = over, replying = false)
+        _state.value = q.copy(status = PuzzleStatus.Solved, replying = false)
         scoreBoard()
-        if (over) return
-        explainJob?.cancel()
-        explainJob = viewModelScope.launch {
-            val len = wrklabs.chess.Graph.settings.value.lineLength
-            val fen = end.toFen()
-            val position = searchPosition(fen, ShowLine.depthFor(len, JUDGE_DEPTH), ShowLine.msFor(len, JUDGE_MS)) ?: return@launch
-            val moves = ShowLine.plan(fen, position.pv, ShowLine.isMating(position.score, end.turn), len).map { it.uci }
+    }
+
+    private var gradeJob: Job? = null
+
+    /** A move on the board once solved: played, and graded on its square when the engine has looked. */
+    private fun freeMove(q: PuzzleState.Question, move: Move) {
+        val before = q.board
+        val board = before.makeMove(move)
+        SoundPlayer.playMove()
+        _state.value = q.copy(
+            board = board, selectedSquare = null, promotion = null, lastMove = move.from to move.to,
+            freeTrail = q.freeTrail + FreeStep(before, q.lastMove, q.freeMove, q.freeGrade), freeMove = move, freeGrade = null,
+        )
+        scoreBoard()
+        gradeJob = viewModelScope.launch {
+            val cls = gradeMove(before.toFen(), move) ?: return@launch
             val now = _state.value as? PuzzleState.Question ?: return@launch
-            if (now.card.puzzle.id != q.card.puzzle.id || now.status != PuzzleStatus.Solved) return@launch
-            _state.value = now.copy(followLine = ShowLine.sanLine(fen, moves), followScore = position.score, followMoves = moves)
+            if (now.card.puzzle.id == q.card.puzzle.id && now.freeMove == move && now.board.toFen() == board.toFen()) _state.value = now.copy(freeGrade = cls)
         }
     }
 
-    /** The whole puzzle, from its first position: the opponent's move that sets it, then the solution. */
-    fun showSolution() = playOut(LineOn.Solution)
-
-    /** What the engine plays on from the solved position. */
-    fun showFollow() = playOut(LineOn.Follows)
+    /** Takes back the last move made on the board since it was solved. */
+    fun takeBack() {
+        val q = _state.value as? PuzzleState.Question ?: return
+        val step = q.freeTrail.lastOrNull() ?: return
+        _state.value = q.copy(
+            board = step.board, lastMove = step.last, freeMove = step.move, freeGrade = step.grade, freeTrail = q.freeTrail.dropLast(1),
+            selectedSquare = null, promotion = null,
+        )
+        scoreBoard()
+    }
 
     private fun record(q: PuzzleState.Question, solved: Boolean) {
         viewModelScope.launch {
@@ -286,7 +340,6 @@ class PuzzleViewModel(
 
     private fun playOut(on: LineOn) {
         val q = _state.value as? PuzzleState.Question ?: return
-        if (on == LineOn.Solution || on == LineOn.Follows) return playSolved(q, on)
         val wrong = q.wrongMove ?: return
         if (q.status != PuzzleStatus.Wrong) return
         val before = ChessBoard.fromFen(q.beforeFen ?: return)
@@ -330,33 +383,6 @@ class PuzzleViewModel(
         }
     }
 
-    /** After solving: the whole puzzle from its start, or the engine's play on from where it was solved, a move at a time. */
-    private fun playSolved(q: PuzzleState.Question, on: LineOn) {
-        if (q.status != PuzzleStatus.Solved) return
-        val startFen = if (on == LineOn.Solution) q.card.puzzle.fen else q.solvedFen ?: return
-        val ucis = if (on == LineOn.Solution) q.card.puzzle.moves else q.followMoves
-        if (ucis.isEmpty()) return
-        val start = ChessBoard.fromFen(startFen)
-        _state.value = q.copy(
-            board = start, lineStarted = true, lineNote = null, lineOn = on, selectedSquare = null,
-            lastMove = if (on == LineOn.Follows) q.solvedLast else null,
-        )
-        scoreBoard()
-        lineJob?.cancel()
-        lineJob = viewModelScope.launch {
-            var board = start
-            for ((i, move) in ShowLine.moves(startFen, ucis).withIndex()) {
-                delay(if (i == 0) 500 else ShowLine.PLY_MS)
-                val now = _state.value as? PuzzleState.Question ?: return@launch
-                if (now.card.puzzle.id != q.card.puzzle.id || now.lineOn != on) return@launch
-                board = board.makeMove(move)
-                SoundPlayer.playMove()
-                _state.value = now.copy(board = board, lastMove = move.from to move.to)
-                scoreBoard()
-            }
-        }
-    }
-
     private var scoreJob: Job? = null
     /** Positions already scored, so a line played again moves the bar at once. */
     private val scored = HashMap<String, wrklabs.chess.engine.Score>()
@@ -375,6 +401,7 @@ class PuzzleViewModel(
     }
 
     fun retry() {
+        gradeJob?.cancel()
         replyJob?.cancel()
         lineJob?.cancel()
         explainJob?.cancel()
@@ -393,6 +420,7 @@ class PuzzleViewModel(
         lineJob?.cancel()
         explainJob?.cancel()
         scoreJob?.cancel()
+        gradeJob?.cancel()
         index++
         show()
     }
@@ -410,7 +438,7 @@ private val TACTIC_ORDER = listOf(
 )
 
 /** "advancedPawn" as a person would write it: "Advanced pawn"; "mateIn2" as "Mate in 2". */
-private fun tagWords(tag: String): String = when (tag) {
+internal fun tagWords(tag: String): String = when (tag) {
     "xRayAttack" -> "X-ray attack"
     "attackingF2F7" -> "Attacking f2/f7"
     "morphysMate" -> "Morphy's mate"

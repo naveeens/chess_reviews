@@ -1,6 +1,5 @@
 package wrklabs.chess.ui
 
-import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
@@ -50,9 +48,6 @@ enum class VisionMode(val title: String, val short: String) {
 }
 
 private const val LOOK_SECONDS = 5
-
-private fun best(context: Context, key: String) = context.getSharedPreferences("squares", Context.MODE_PRIVATE).getInt("best_$key", 0)
-private fun saveBest(context: Context, key: String, score: Int) = context.getSharedPreferences("squares", Context.MODE_PRIVATE).edit().putInt("best_$key", score).apply()
 
 private fun side(color: PieceColor) = if (color == PieceColor.WHITE) "White" else "Black"
 
@@ -98,6 +93,8 @@ private class Spot(val board: ChessBoard, val color: PieceColor, val targets: Se
 private fun nextSpot(mode: VisionMode, puzzles: List<Puzzle>, random: kotlin.random.Random): Spot {
     repeat(500) {
         val board = ChessBoard.fromFen(puzzles.random(random).fen)
+        // A king in check changes the question: what hangs matters less than getting out of check.
+        if (board.isCheck()) return@repeat
         val color = if (random.nextBoolean()) PieceColor.WHITE else PieceColor.BLACK
         val targets = if (mode == VisionMode.Hanging) Vision.hanging(board, color) else Vision.attacked(board, color)
         if (if (mode == VisionMode.Hanging) targets.size == 1 else targets.size in 1..4) return Spot(board, color, targets)
@@ -105,21 +102,16 @@ private fun nextSpot(mode: VisionMode, puzzles: List<Puzzle>, random: kotlin.ran
     error("No position to ask about")
 }
 
-/** Attacked pieces and the hanging piece: sets of ten real positions, each against its own clock. */
+/** Attacked pieces and the hanging piece: one real position after another, no clock, until you stop. */
 @Composable
 private fun ColumnScope.SpotDrill(mode: VisionMode, puzzles: List<Puzzle>, settings: AppSettings, setBusy: (Boolean) -> Unit) {
-    val context = LocalContext.current
     val c = Palette.colors
     val random = remember { kotlin.random.Random(System.nanoTime()) }
-    val session = remember(mode) { TimedSession(context, "Vision.${mode.name}") { nextSpot(mode, puzzles, random) } }
-    session.Drive()
+    val session = remember(mode) { DrillSession { nextSpot(mode, puzzles, random) } }
     var picked by remember { mutableStateOf(emptySet<Square>()) }
-    // Index into the misses of the set just played, while they are being looked at.
-    var review by remember(session) { mutableStateOf<Int?>(null) }
-    val on = session.phase == SetPhase.Asking || session.phase == SetPhase.Revealing
-    // Tell the screen a set is on or just over, so the mode switch is hidden.
-    val away = on || session.phase == SetPhase.Done
-    LaunchedEffect(away) { setBusy(away) }
+    // Tell the screen a run is on, so the mode switch is hidden.
+    val on = session.phase != SetPhase.Idle
+    LaunchedEffect(on) { setBusy(on) }
     // A new problem starts with nothing picked.
     LaunchedEffect(session.token) { picked = emptySet() }
 
@@ -129,44 +121,14 @@ private fun ColumnScope.SpotDrill(mode: VisionMode, puzzles: List<Puzzle>, setti
         else sideQuestion("Tap the ${s.targets.size} ", s.color, " pieces under attack")
     }
     fun answerText(s: Spot) = "${if (mode == VisionMode.Hanging) "Hanging" else "Attacked"}: ${s.targets.joinToString(", ") { it.name }}"
-    val misses = session.attempts.filter { !it.right }
-    val shown = review?.let { misses.getOrNull(it) }?.problem
 
     when {
-        shown != null -> {
-            val i = review ?: 0
-            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(question(shown), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.text, inlineContent = sideDot(shown.color, c.muted))
-                    Text("Miss ${i + 1} of ${misses.size}", style = MaterialTheme.typography.titleSmall, color = c.muted)
-                }
-                ChessboardView(
-                    modifier = Modifier.fillMaxWidth(),
-                    board = shown.board, colors = settings.boardTheme.colors(), orientation = shown.color,
-                    marked = shown.targets, coordinates = settings.coordinates,
-                    highlightLastMove = false, showLegalMoves = false, interactive = false,
-                )
-                RCard(Modifier.padding(horizontal = 14.dp).fillMaxWidth(), color = c.brandCard) {
-                    Text(answerText(shown), style = MaterialTheme.typography.titleMedium, color = c.brandCardText, fontWeight = FontWeight.Bold)
-                }
-            }
-            Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (i > 0) RButton("Previous", { review = i - 1 }, Modifier.weight(1f), style = ButtonStyle.Tonal)
-                if (i < misses.lastIndex) RButton("Next", { review = i + 1 }, Modifier.weight(1f), style = ButtonStyle.Tonal)
-                RButton("Done", { review = null }, Modifier.weight(1f))
-            }
-        }
         session.phase == SetPhase.Idle -> SetupScreen(
             session, mode.title,
             if (mode == VisionMode.Hanging) "Find the piece that is attacked and not defended, in a real position."
             else "Find every piece of one colour that the other side attacks, in a real position.",
-            if (mode == VisionMode.Hanging) "A piece hangs when it is attacked and nothing guards it. Each question gives one position; tap the piece that hangs. A wrong answer or an empty clock shows it, then the set moves on."
-            else "Tap every piece of the colour named that the other side attacks, whether or not it is guarded. The question says how many; your last tap is your answer.",
-        )
-        session.phase == SetPhase.Done -> SummaryScreen(
-            session,
-            { s -> "${side(s.color)} ${if (mode == VisionMode.Hanging) "hanging" else "attacked"}: ${s.targets.joinToString(", ") { it.name }}" },
-            onReview = { review = 0 },
+            if (mode == VisionMode.Hanging) "A piece hangs when it is attacked and nothing guards it. Each question gives one position; tap the piece that hangs. A wrong answer shows it; tap Next to go on, Stop when you like."
+            else "Tap every piece of the colour named that the other side attacks, whether or not it is guarded. The question says how many; your last tap is your answer. No clock: Stop when you like.",
         )
         else -> {
             val s = session.current
@@ -207,7 +169,7 @@ private fun ColumnScope.SpotDrill(mode: VisionMode, puzzles: List<Puzzle>, setti
                 }
                 if (revealing && s != null) {
                     RCard(Modifier.padding(horizontal = 14.dp).fillMaxWidth(), color = c.brandCard) {
-                        Text(session.missLine(), style = MaterialTheme.typography.labelLarge, color = c.brandCardText)
+                        Text(MISS_LINE, style = MaterialTheme.typography.labelLarge, color = c.brandCardText)
                         Text(answerText(s), style = MaterialTheme.typography.titleMedium, color = c.brandCardText, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -228,7 +190,6 @@ private val PALETTE = listOf(PieceColor.WHITE, PieceColor.BLACK).map { color ->
 /** Look at a position for five seconds, then put the pieces back from memory. */
 @Composable
 private fun ColumnScope.RecallDrill(puzzles: List<Puzzle>, settings: AppSettings, setBusy: (Boolean) -> Unit) {
-    val context = LocalContext.current
     val c = Palette.colors
     val random = remember { kotlin.random.Random(System.nanoTime()) }
     var count by rememberSaveable { mutableIntStateOf(6) }
@@ -239,8 +200,6 @@ private fun ColumnScope.RecallDrill(puzzles: List<Puzzle>, settings: AppSettings
     var held by remember { mutableStateOf<Piece?>(Piece(PieceType.PAWN, PieceColor.WHITE)) }
     var left by remember { mutableIntStateOf(LOOK_SECONDS) }
     var percent by remember { mutableIntStateOf(0) }
-    var record by remember(count) { mutableIntStateOf(best(context, "Recall$count")) }
-    var newRecord by remember { mutableStateOf(false) }
 
     LaunchedEffect(phase) {
         if (phase != Look.Showing) return@LaunchedEffect
@@ -251,14 +210,13 @@ private fun ColumnScope.RecallDrill(puzzles: List<Puzzle>, settings: AppSettings
     fun start() {
         val board = ChessBoard.fromFen(puzzles.random(random).fen)
         shown = Vision.pick(board, count, random)
-        left = LOOK_SECONDS; newRecord = false; phase = Look.Showing; setBusy(true)
+        left = LOOK_SECONDS; phase = Look.Showing; setBusy(true)
     }
 
     fun check() {
         val right = shown.count { (sq, p) -> placed[sq] == p }
         val extra = placed.count { (sq, p) -> shown[sq] != p }
         percent = (maxOf(0, right - extra) * 100) / count
-        if (percent > record) { record = percent; newRecord = true; saveBest(context, "Recall$count", percent) }
         phase = Look.Result; setBusy(false)
     }
 
@@ -274,8 +232,6 @@ private fun ColumnScope.RecallDrill(puzzles: List<Puzzle>, settings: AppSettings
                 Text("How many pieces", style = MaterialTheme.typography.labelMedium, color = c.muted)
                 Spacer(Modifier.height(8.dp))
                 Segmented(listOf(4, 6, 8, 10).map { it to "$it" }, count, { count = it }, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Text(if (record > 0) "Best for $count pieces: $record%" else "No score yet for $count pieces.", style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
         }
         RButton("Start", ::start, Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp))
@@ -331,7 +287,6 @@ private fun ColumnScope.RecallDrill(puzzles: List<Puzzle>, settings: AppSettings
             Look.Result -> {
                 RCard(Modifier.fillMaxWidth(), color = c.brandCard) {
                     Text("$percent% of the position", style = MaterialTheme.typography.titleMedium, color = c.brandCardText)
-                    Text(if (newRecord) "A new best for $count pieces." else "Best for $count pieces: $record%", style = MaterialTheme.typography.bodySmall, color = c.brandCardText)
                 }
                 Text("The board shows what was there.", style = MaterialTheme.typography.bodySmall, color = c.muted)
                 RButton("Again", ::start, Modifier.fillMaxWidth())

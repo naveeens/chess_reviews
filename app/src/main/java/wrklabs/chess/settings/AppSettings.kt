@@ -15,34 +15,34 @@ enum class ReviewSpeed(val label: String, val depth: Int, val moveMs: Long, val 
     DEEP("Deep", 18, 1200, 26, "Reviews are about a minute and a half a game. More accurate. Live analysis depth 26."),
 }
 
+/** The ratings that can be given: 600 to 2600, in hundreds (what Maia covers). */
+val RATINGS = 600..2600 step 100
+
+/** The daily goals that can be set: 15 to 200, in fives. */
+val PRACTISE_LENGTHS = 15..200 step 5
+
+/** How much of the daily goal is new positions, for mistakes and puzzles each: 0 to 100 percent, in tens. */
+val NEW_SHARES = 0..100 step 10
+
 /**
- * The order of a practice set (mistakes and puzzles alike): the ones due again and the ones never tried, alternating
- * until one kind runs out and then the rest of the other; or one kind first.
+ * A practice: the ones due again and the ones never tried, one of each in turn until one kind runs out, then the rest of
+ * the other. Both lists come already in their own order.
  */
-enum class PractiseOrder(val label: String, val hint: String) {
-    MIXED("Mixed", "Due again and never tried, one after the other"),
-    NEW_FIRST("New first", "Positions you have never tried, then the ones due again"),
-    DUE_FIRST("Due first", "The ones due again, then new ones");
-
-    /** [due] and [fresh] (each already in its own order) as one set in this order. */
-    fun <T> arrange(due: List<T>, fresh: List<T>): List<T> = when (this) {
-        DUE_FIRST -> due + fresh
-        NEW_FIRST -> fresh + due
-        MIXED -> buildList {
-            val n = maxOf(due.size, fresh.size)
-            for (i in 0 until n) { due.getOrNull(i)?.let(::add); fresh.getOrNull(i)?.let(::add) }
-        }
-    }
-
-    companion object {
-        /** The set sizes on offer; 0 is endless: the set goes on until you stop. */
-        val SIZES = listOf(10, 20, 50, 0)
-        fun sizeLabel(n: Int) = if (n == 0) "Endless" else "$n"
-    }
+fun <T> mixed(due: List<T>, fresh: List<T>): List<T> = buildList {
+    for (i in 0 until maxOf(due.size, fresh.size)) { due.getOrNull(i)?.let(::add); fresh.getOrNull(i)?.let(::add) }
 }
 
-/** The pieces on the board: the classic set, or the app's own (a crown for a king). */
-enum class PieceSet(val title: String) { CBURNETT("Cburnett"), WRKLABS("Wrklabs") }
+/**
+ * [size] of [due] and [fresh] together, [newShare] percent of them new and the rest repeats. When one kind is short, the
+ * other makes up the number. [size] 0 takes them all, whatever the share.
+ */
+fun <T> pick(due: List<T>, fresh: List<T>, size: Int, newShare: Int): List<T> {
+    if (size <= 0) return mixed(due, fresh)
+    val wantNew = (size * newShare.coerceIn(0, 100) + 50) / 100
+    val nNew = minOf(fresh.size, maxOf(wantNew, size - due.size))
+    val nDue = minOf(due.size, size - nNew)
+    return mixed(due.take(nDue), fresh.take(nNew))
+}
 
 data class AppSettings(
     val accent: AccentChoice = AccentChoice.DENIM,
@@ -66,6 +66,8 @@ data class AppSettings(
     val reviewSpeed: ReviewSpeed = ReviewSpeed.FAST,
     /** Start a review as soon as a game opens, unless it has one already. */
     val autoReview: Boolean = true,
+    /** A game against Maia is reviewed by itself once it ends, so its mistakes join your mistakes. */
+    val reviewPlayed: Boolean = true,
     /** In a review, the engine answers the moves you make off the game with the opponent's reply. */
     val opponentReply: Boolean = false,
     /** On the analysis board: what players of a rating play here, and how often they play the move on the board (Maia). */
@@ -79,10 +81,15 @@ data class AppSettings(
     /** In a game against Maia, a move that gives the game away is checked with the engine before it is played. */
     /** The evaluation bar beside the board when playing Maia. */
     val playEvalBar: Boolean = false,
-    val pieceSet: PieceSet = PieceSet.CBURNETT,
-    /** Positions in a practice set of mistakes or puzzles; 0 is endless. */
-    val practiseSize: Int = 50,
-    val practiseOrder: PractiseOrder = PractiseOrder.MIXED,
+    /** How much of the daily goal is new: percent of a practice from the home page that is new mistakes, and new puzzles. */
+    val mistakesNew: Int = 50,
+    val puzzlesNew: Int = 50,
+    /** The daily goal: how many of your mistakes, and how many puzzles, to practise each day. */
+    val practiseLength: Int = 30,
+    /** Your rating: given at the start or in Settings, then moved by rated games against Maia. Maia plays at it. */
+    val rating: Int = 1500,
+    /** The first-run introduction has been seen (or skipped). */
+    val onboarded: Boolean = false,
 ) {
     val hasAccounts get() = chesscomUser.isNotBlank() || lichessUser.isNotBlank()
 }
@@ -90,15 +97,13 @@ data class AppSettings(
 /** The settings, kept in the app's own preferences file. Change one with [update]; collect [state] to follow them. */
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(read().also { wrklabs.chess.ui.currentPieceSet.value = it.pieceSet })
+    private val _state = MutableStateFlow(read())
     val state: StateFlow<AppSettings> = _state.asStateFlow()
     val value: AppSettings get() = _state.value
 
     fun update(change: AppSettings.() -> AppSettings) {
         val next = _state.value.change()
         _state.value = next
-        // Boards read the set as snapshot state, so they redraw with it at once.
-        wrklabs.chess.ui.currentPieceSet.value = next.pieceSet
         write(next)
     }
 
@@ -124,15 +129,19 @@ class SettingsStore(context: Context) {
             lichessUser = prefs.getString("lichessUser", "") ?: "",
             reviewSpeed = prefs.enum("reviewSpeed", d.reviewSpeed),
             autoReview = prefs.getBoolean("autoReview", d.autoReview),
+            reviewPlayed = prefs.getBoolean("reviewPlayed", d.reviewPlayed),
             opponentReply = prefs.getBoolean("opponentReply", d.opponentReply),
             showHumanMoves = prefs.getBoolean("showHumanMoves", d.showHumanMoves),
             peopleLines = prefs.getBoolean("peopleLines", d.peopleLines),
             analyseWhilePlaying = prefs.getBoolean("analyseWhilePlaying", d.analyseWhilePlaying),
             playEvalBar = prefs.getBoolean("playEvalBar", d.playEvalBar),
             lineLength = prefs.getInt("lineLength", d.lineLength).coerceIn(wrklabs.chess.ui.ShowLine.OPTIONS.first(), wrklabs.chess.ui.ShowLine.OPTIONS.last()),
-            pieceSet = prefs.enum("pieceSet", d.pieceSet),
-            practiseSize = prefs.getInt("practiseSize", d.practiseSize).takeIf { it in PractiseOrder.SIZES } ?: d.practiseSize,
-            practiseOrder = prefs.enum("practiseOrder", d.practiseOrder),
+            mistakesNew = prefs.getInt("mistakesNew", d.mistakesNew).let { ((it.coerceIn(0, 100) + 5) / 10) * 10 },
+            puzzlesNew = prefs.getInt("puzzlesNew", d.puzzlesNew).let { ((it.coerceIn(0, 100) + 5) / 10) * 10 },
+            rating = prefs.getInt("rating", d.rating).let { if (it == 0) d.rating else it.coerceIn(RATINGS.first, RATINGS.last) },
+            // Someone with settings already kept is not new: the introduction is for a first launch.
+            onboarded = prefs.getBoolean("onboarded", prefs.all.isNotEmpty()),
+            practiseLength = prefs.getInt("practiseLength", d.practiseLength).let { n -> ((n.coerceIn(PRACTISE_LENGTHS.first, PRACTISE_LENGTHS.last) + 2) / 5) * 5 },
         )
     }
 
@@ -154,8 +163,6 @@ class SettingsStore(context: Context) {
         e.commit()
         val next = read()
         _state.value = next
-        // Boards read the set as snapshot state, so they redraw with it at once.
-        wrklabs.chess.ui.currentPieceSet.value = next.pieceSet
     }
 
     private fun entries(s: AppSettings): Map<String, Any> = linkedMapOf(
@@ -175,15 +182,18 @@ class SettingsStore(context: Context) {
         "lichessUser" to s.lichessUser,
         "reviewSpeed" to s.reviewSpeed.name,
         "autoReview" to s.autoReview,
+        "reviewPlayed" to s.reviewPlayed,
         "opponentReply" to s.opponentReply,
         "showHumanMoves" to s.showHumanMoves,
         "peopleLines" to s.peopleLines,
         "analyseWhilePlaying" to s.analyseWhilePlaying,
         "playEvalBar" to s.playEvalBar,
         "lineLength" to s.lineLength,
-        "pieceSet" to s.pieceSet.name,
-        "practiseSize" to s.practiseSize,
-        "practiseOrder" to s.practiseOrder.name,
+        "mistakesNew" to s.mistakesNew,
+        "puzzlesNew" to s.puzzlesNew,
+        "practiseLength" to s.practiseLength,
+        "rating" to s.rating,
+        "onboarded" to s.onboarded,
     )
 
     private fun write(s: AppSettings) {

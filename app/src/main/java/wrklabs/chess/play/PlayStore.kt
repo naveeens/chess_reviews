@@ -9,6 +9,14 @@ import kotlinx.serialization.json.Json
 import wrklabs.chess.db.KeyValue
 import wrklabs.chess.importer.ImportedGame
 
+/** Where the games played here are kept: the imported table, as source [PlayStore.SOURCE]. */
+interface PlayedGames {
+    /** Every game played here, newest first, read for the list (without its PGN). */
+    suspend fun played(): List<ImportedGame>
+    suspend fun putPlayed(g: ImportedGame)
+    suspend fun clearPlayed()
+}
+
 /** A game in progress, as kept between launches so it can be continued. */
 @Serializable
 data class PlayRecord(
@@ -28,10 +36,12 @@ data class PlayRecord(
 
 /** How one finished game went for the user. [result] is "win", "loss" or "draw". */
 @Serializable
-data class PlayResult(val at: Long, val botElo: Int, val userElo: Int, val result: String, val userWhite: Boolean, val hints: Int = 0, val takebacks: Int = 0, val prep: String? = null)
+data class PlayResult(val at: Long, val botElo: Int, val userElo: Int, val result: String, val userWhite: Boolean, val hints: Int = 0, val takebacks: Int = 0, val prep: String? = null,
+    /** Whether it moved your rating, and to what. */
+    val rated: Boolean = false, val ratingAfter: Int? = null)
 
-/** What Play remembers: the game in progress, how past games went, the level to play at next, and the finished games for the list. */
-class PlayStore(private val kv: KeyValue) {
+/** What Play remembers: the game in progress, how past games went, and the finished games for the list. */
+class PlayStore(private val kv: KeyValue, private val shelf: PlayedGames? = null) {
     private val json = Json { ignoreUnknownKeys = true }
     private val _gamesChanged = MutableStateFlow(0)
     /** Counts every finished game added, so the Games list knows to look again. */
@@ -45,10 +55,8 @@ class PlayStore(private val kv: KeyValue) {
     suspend fun addResult(r: PlayResult) = kv.set(RESULTS, json.encodeToString(ListSerializer(PlayResult.serializer()), (results() + r).takeLast(MAX_RESULTS)))
 
     /** Forgets everything (for tests, and a future "reset my record"). */
-    suspend fun clearAll() { listOf(ACTIVE, RESULTS, LEVEL, GAMES, SEEN).forEach { kv.remove(it) } }
+    suspend fun clearAll() { listOf(ACTIVE, RESULTS, LEVEL, SEEN).forEach { kv.remove(it) }; shelf?.clearPlayed() }
 
-    suspend fun level(): Int? = kv.get(LEVEL)?.toIntOrNull()
-    suspend fun setLevel(level: Int) = kv.set(LEVEL, level.toString())
 
     /** How often each line of each prep has come up, by prep key and then node id, so Maia can steer to the ones met least. */
     suspend fun seen(prep: String): Map<String, Int> = allSeen()[prep].orEmpty()
@@ -61,9 +69,10 @@ class PlayStore(private val kv: KeyValue) {
     }
     private suspend fun allSeen(): Map<String, Map<String, Int>> = kv.get(SEEN)?.let { runCatching { json.decodeFromString(SEEN_SERIALIZER, it) }.getOrNull() }.orEmpty()
 
-    suspend fun games(): List<ImportedGame> = kv.get(GAMES)?.let { runCatching { json.decodeFromString(ListSerializer(ImportedGame.serializer()), it) }.getOrNull() }.orEmpty()
+    /** The games played here, every one of them: they are rows of the imported table, not a list kept in kv. */
+    suspend fun games(): List<ImportedGame> = shelf?.played().orEmpty()
     suspend fun addGame(g: ImportedGame) {
-        kv.set(GAMES, json.encodeToString(ListSerializer(ImportedGame.serializer()), (games().filter { it.key != g.key } + g).takeLast(MAX_GAMES)))
+        shelf?.putPlayed(g)
         _gamesChanged.value++
     }
 
@@ -71,11 +80,13 @@ class PlayStore(private val kv: KeyValue) {
         private const val ACTIVE = "play.active.v1"
         private const val RESULTS = "play.results.v1"
         private const val LEVEL = "play.level.v1"
-        private const val GAMES = "play.games.v1"
+        /** Until database version 7 the games played here were a JSON list under this key, the newest 500. */
+        const val OLD_GAMES = "play.games.v1"
+        /** Their source in the imported table. */
+        const val SOURCE = "play"
         private const val SEEN = "play.prep.seen.v1"
         private val SEEN_SERIALIZER = kotlinx.serialization.serializer<Map<String, Map<String, Int>>>()
         const val MAX_RESULTS = 200
-        const val MAX_GAMES = 500
 
         /** "W3 L2 D1" for the latest [n] results. */
         fun record(results: List<PlayResult>, n: Int = 10): String {

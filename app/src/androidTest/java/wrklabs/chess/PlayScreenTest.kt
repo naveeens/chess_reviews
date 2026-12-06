@@ -122,21 +122,23 @@ class PlayScreenTest {
         assertTrue("moves shown: $shown", shown >= 2)
     }
 
-    @Test fun resigningMovesTheAutoLevelDownAndTheGameJoinsTheList() {
+    @Test fun resigningLowersYourRatingAndTheGameJoinsTheList() {
         show()
         rule.onNodeWithText("Start").performClick()
         move(4, 2, 4, 4); waitForMyTurn()
-        val before = runBlocking { Graph.play.level() }                    // null until a game has been finished
+        val before = Graph.settings.value.rating
         resignAndReview()
-        val level = runBlocking { Graph.play.level() }
-        assertEquals((before ?: 1500).let { maxOf(600, it - 100) }.let { it }, level)
-        rule.onNodeWithText("Next game", substring = true).assertExists()
+        assertTrue(Graph.settings.value.rating < before)
+        rule.onNodeWithText("Rated ·", substring = true).assertExists()
         val key = reviewed!!.first.key
         assertTrue(runBlocking { Graph.play.games() }.any { it.key == key })
         assertEquals(1, runBlocking { Graph.play.results() }.size)
+        // The game is reviewed by itself once it ends, and the card says how it went.
+        rule.waitUntil(60_000) { rule.onAllNodesWithText("Accuracy", substring = true).fetchSemanticsNodes().isNotEmpty() || rule.onAllNodesWithText("no mistakes", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(runBlocking { Graph.games.getGameWithMoves(key) } != null)
     }
 
-    @Test fun playingFromAPositionStartsThereAndDoesNotCountTowardsTheLevel() {
+    @Test fun playingFromAPositionStartsThereAndIsNotRated() {
         // White to play and mate with Rd8.
         PlayLaunch.request.value = PlayRequest("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1", true, 1200, "Your game, move 30")
         show()
@@ -150,7 +152,6 @@ class PlayScreenTest {
         assertTrue(pgn, pgn.contains("[FEN \"6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1\"]"))
         assertEquals("1-0", reviewed!!.first.result)
         assertEquals(0, runBlocking { Graph.play.results() }.size)
-        assertNull(runBlocking { Graph.play.level() })
         assertTrue(runBlocking { Graph.play.games() }.any { it.key == reviewed!!.first.key })
     }
 

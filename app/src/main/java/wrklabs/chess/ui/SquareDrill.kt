@@ -1,6 +1,5 @@
 package wrklabs.chess.ui
 
-import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,7 +13,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -23,7 +21,6 @@ import wrklabs.chess.model.ChessBoard
 import wrklabs.chess.model.Piece
 import wrklabs.chess.model.PieceType
 import wrklabs.chess.model.Square
-import wrklabs.chess.training.Pace
 import wrklabs.chess.training.Vision
 import wrklabs.chess.settings.AppSettings
 import wrklabs.chess.ui.theme.Palette
@@ -80,19 +77,17 @@ private fun SquareMode.reveal(q: SquareQ) = when (this) {
     SquareMode.Diagonal -> Vision.diagonalWhy(q.target, q.other)
 }
 
-/** Square training: sets of ten questions, each against its own clock, getting faster as you get them right. */
+/** Square training: one question after another, no clock, until you stop. */
 @Composable
 fun ColumnScope.SquareSection(settings: AppSettings) {
-    val context = LocalContext.current
     val c = Palette.colors
     var mode by rememberSaveable { mutableStateOf(SquareMode.Find) }
     var asWhite by rememberSaveable { mutableStateOf(true) }
     var coordinates by rememberSaveable { mutableStateOf(false) }
     val random = remember { kotlin.random.Random(System.nanoTime()) }
-    // One session per question type, each with its own pace.
-    val sessions = remember { SquareMode.entries.associateWith { m -> var last: Square? = null; TimedSession(context, "Squares.${m.name}") { makeQuestion(m, last, random).also { last = it.target } } } }
+    // One session per question type, so a question never comes from the wrong one.
+    val sessions = remember { SquareMode.entries.associateWith { m -> var last: Square? = null; DrillSession { makeQuestion(m, last, random).also { last = it.target } } } }
     val session = sessions.getValue(mode)
-    session.Drive()
 
     val q = session.current
     val running = session.phase == SetPhase.Asking || session.phase == SetPhase.Revealing
@@ -110,11 +105,10 @@ fun ColumnScope.SquareSection(settings: AppSettings) {
     when (session.phase) {
         SetPhase.Idle -> SetupScreen(
             session, null,
-            "Know the board without looking for it. Ten questions a set, against a clock that shortens as you get them right.",
-            "Each set is ten questions. A wrong answer or a clock that runs out shows the right one, then the set moves on. " +
-                "Ten right with no misses makes the clock shorter; two or more misses make it longer.",
+            "Know the board without looking for it. No clock: questions keep coming until you stop.",
+            "Answer at your own pace. A wrong answer shows the right one; tap Next to go on. Stop ends the run, and nothing is kept.",
         ) {
-            SquareMode.entries.forEach { m -> ModeRow(m, sessions.getValue(m).level, m == mode) { mode = m } }
+            SquareMode.entries.forEach { m -> ModeRow(m, m == mode) { mode = m } }
             Segmented(listOf(true to "As White", false to "As Black"), asWhite, { asWhite = it }, Modifier.fillMaxWidth())
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -124,7 +118,6 @@ fun ColumnScope.SquareSection(settings: AppSettings) {
                 Switch(coordinates, { coordinates = it })
             }
         }
-        SetPhase.Done -> SummaryScreen(session, { mode.summary(it) })
         else -> {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             session.Progress()
@@ -153,7 +146,7 @@ fun ColumnScope.SquareSection(settings: AppSettings) {
         Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (revealing && q != null) {
                 RCard(Modifier.fillMaxWidth(), color = c.brandCard) {
-                    Text(session.missLine(), style = MaterialTheme.typography.labelLarge, color = c.brandCardText)
+                    Text(MISS_LINE, style = MaterialTheme.typography.labelLarge, color = c.brandCardText)
                     Text(mode.reveal(q), style = MaterialTheme.typography.titleMedium, color = c.brandCardText, fontWeight = FontWeight.Bold)
                 }
             } else if (session.phase == SetPhase.Asking && q != null) {
@@ -191,9 +184,9 @@ fun ColumnScope.SquareSection(settings: AppSettings) {
     }
 }
 
-/** One line of the mode list on the setup screen: the question, what it asks, and the pace you are at. */
+/** One line of the mode list on the setup screen: the question and what it asks. */
 @Composable
-private fun ModeRow(mode: SquareMode, level: Int, on: Boolean, onClick: () -> Unit) {
+private fun ModeRow(mode: SquareMode, on: Boolean, onClick: () -> Unit) {
     val c = Palette.colors
     Row(
         Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
@@ -205,7 +198,6 @@ private fun ModeRow(mode: SquareMode, level: Int, on: Boolean, onClick: () -> Un
             Text(mode.title, style = MaterialTheme.typography.bodyLarge, color = c.text, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
             Text(mode.about, style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
-        Text(Pace.label(level), style = MaterialTheme.typography.labelLarge, color = if (on) c.brand else c.muted)
     }
 }
 
@@ -215,13 +207,4 @@ private val SquareMode.about get() = when (this) {
     SquareMode.Colour -> "Light or dark?"
     SquareMode.Knight -> "Count knight moves to the lit square"
     SquareMode.Diagonal -> "Do two squares share a diagonal?"
-}
-
-/** A missed question and its answer, in one line for the summary. */
-private fun SquareMode.summary(q: SquareQ) = when (this) {
-    SquareMode.Find -> "Find ${q.target.name}"
-    SquareMode.Name -> "The lit square was ${q.target.name}"
-    SquareMode.Colour -> reveal(q)
-    SquareMode.Knight -> "${q.other.name} to ${q.target.name}: ${reveal(q)}"
-    SquareMode.Diagonal -> "${q.target.name} and ${q.other.name}: ${reveal(q)}"
 }

@@ -30,13 +30,16 @@ import androidx.compose.ui.unit.dp
 import wrklabs.chess.Graph
 import wrklabs.chess.engine.EngineStatus
 import wrklabs.chess.settings.AppSettings
+import wrklabs.chess.settings.NEW_SHARES
+import androidx.compose.ui.platform.testTag
+import kotlin.math.roundToInt
 import wrklabs.chess.settings.ReviewSpeed
 import wrklabs.chess.ui.theme.AccentChoice
 import wrklabs.chess.ui.theme.Palette
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(settings: AppSettings) {
+fun SettingsScreen(settings: AppSettings, onBack: (() -> Unit)? = null) {
     val store = Graph.settings
     val engine by Graph.engine.status.collectAsState()
     val c = Palette.colors
@@ -45,7 +48,7 @@ fun SettingsScreen(settings: AppSettings) {
     val keyboardUp = WindowInsets.isImeVisible
     LaunchedEffect(keyboardUp) { if (!keyboardUp) focus.clearFocus() }
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Settings")
+        PageHeader("Settings", onBack = onBack)
         Column(Modifier.weight(1f).pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Group("Accounts", "Your public games from these sites show up in Games. Nothing to sign in to.") {
                 UsernameField("Chess.com", settings.chesscomUser) { v -> store.update { copy(chesscomUser = v) } }
@@ -55,10 +58,24 @@ fun SettingsScreen(settings: AppSettings) {
 
             Group("Games") {
                 Toggle("Review a game when it opens", settings.autoReview) { v -> store.update { copy(autoReview = v) } }
+                Toggle("Review my games against Maia", settings.reviewPlayed) { v -> store.update { copy(reviewPlayed = v) } }
                 Spacer(Modifier.height(10.dp))
                 Text("Length of a line", style = MaterialTheme.typography.bodyLarge, color = c.text)
                 Text("How many moves the move card's lines play, counting both sides. A line that ends on a capture goes on through the recaptures.", style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 Segmented(ShowLine.OPTIONS.map { it to "$it" }, settings.lineLength, { n -> store.update { copy(lineLength = n) } }, Modifier.fillMaxWidth())
+            }
+
+            Group("Rating and goal") {
+                RatingSetting(settings.rating) { r -> store.update { copy(rating = r) } }
+                Text("Maia plays at it, and rated games against Maia move it. Set it here to start again from a new number.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                Spacer(Modifier.height(14.dp))
+                GoalSetting(settings.practiseLength) { n -> store.update { copy(practiseLength = n) } }
+                Text("How many of your mistakes, and how many puzzles, to practise each day. The home page counts down what is left.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                Spacer(Modifier.height(14.dp))
+                NewShareSetting("Mistakes", "mistakes", settings.mistakesNew, settings.practiseLength, Modifier.testTag("mistakes-new")) { n -> store.update { copy(mistakesNew = n) } }
+                Spacer(Modifier.height(6.dp))
+                NewShareSetting("Puzzles", "puzzles", settings.puzzlesNew, settings.practiseLength, Modifier.testTag("puzzles-new")) { n -> store.update { copy(puzzlesNew = n) } }
+                Text("How much of each daily goal is new positions, and how much is repeats coming back. When one kind runs short, the other makes up the goal.", style = MaterialTheme.typography.bodySmall, color = c.muted)
             }
 
             Group("Play") {
@@ -101,11 +118,6 @@ fun SettingsScreen(settings: AppSettings) {
                     for (t in BoardTheme.entries) BoardChoice(t, selected = t == settings.boardTheme) { store.update { copy(boardTheme = t) } }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("Pieces", style = MaterialTheme.typography.labelLarge, color = Palette.colors.muted, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScrollRow()) {
-                    for (p in wrklabs.chess.settings.PieceSet.entries) PieceChoice(p, settings.boardTheme, selected = p == settings.pieceSet) { store.update { copy(pieceSet = p) } }
-                }
-                Spacer(Modifier.height(6.dp))
                 Toggle("Coordinates", settings.coordinates) { v -> store.update { copy(coordinates = v) } }
                 Toggle("Highlight the last move", settings.highlightLastMove) { v -> store.update { copy(highlightLastMove = v) } }
                 Toggle("Show legal moves", settings.showLegalMoves) { v -> store.update { copy(showLegalMoves = v) } }
@@ -121,7 +133,7 @@ fun SettingsScreen(settings: AppSettings) {
                 Text(settings.reviewSpeed.hint, style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
             }
 
-            Group("Backup", "Move everything to another device, or keep a copy: games, reviews, mistakes, puzzles, notes, lessons and settings. Export here, import on the other.") {
+            Group("Backup", "Move everything to another device, or keep a copy: games, reviews, mistakes, puzzles, notes, your opening lines and settings. Export here, import on the other.") {
                 BackupSection()
             }
 
@@ -166,7 +178,7 @@ private fun Group(title: String, lead: String? = null, content: @Composable Colu
 
 /** One site's username: a box and a "+" while there is none; once set, the name as plain text with a "×" to remove it. */
 @Composable
-private fun UsernameField(site: String, saved: String, onSave: (String) -> Unit) {
+internal fun UsernameField(site: String, saved: String, onSave: (String) -> Unit) {
     val c = Palette.colors
     if (saved.isNotEmpty()) {
         Row(
@@ -231,24 +243,6 @@ private fun Stepper(label: String, value: Int, range: IntRange, hint: String? = 
     }
 }
 
-/** A piece set shown as a white knight and a black queen on the board's own squares. */
-@Composable
-private fun PieceChoice(set: wrklabs.chess.settings.PieceSet, theme: BoardTheme, selected: Boolean, onClick: () -> Unit) {
-    val c = Palette.colors
-    val colors = theme.colors()
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(4.dp)) {
-        Row(Modifier.clip(RoundedCornerShape(10.dp)).then(if (selected) Modifier.border(2.dp, c.brand, RoundedCornerShape(10.dp)) else Modifier.border(1.dp, c.border, RoundedCornerShape(10.dp)))) {
-            for ((i, piece) in listOf(
-                wrklabs.chess.model.Piece(wrklabs.chess.model.PieceType.KNIGHT, wrklabs.chess.engine.PieceColor.WHITE),
-                wrklabs.chess.model.Piece(wrklabs.chess.model.PieceType.QUEEN, wrklabs.chess.engine.PieceColor.BLACK),
-            ).withIndex()) Box(Modifier.size(46.dp).background(if (i == 0) colors.light else colors.dark)) {
-                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(pieceDrawableRes(piece, set)), null, Modifier.fillMaxSize())
-            }
-        }
-        Text(set.title, style = MaterialTheme.typography.labelSmall, color = if (selected) c.text else c.muted, modifier = Modifier.padding(top = 4.dp))
-    }
-}
-
 @Composable
 private fun BoardChoice(theme: BoardTheme, selected: Boolean, onClick: () -> Unit) {
     val c = Palette.colors
@@ -262,5 +256,26 @@ private fun BoardChoice(theme: BoardTheme, selected: Boolean, onClick: () -> Uni
             }
         }
         Text(theme.title, style = MaterialTheme.typography.labelSmall, color = if (selected) c.text else c.muted, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** "Mistakes · 50% new": how much of the daily goal is new, with what that makes of it, "15 new, 15 repeats". */
+@Composable
+private fun NewShareSetting(title: String, what: String, share: Int, goal: Int, modifier: Modifier, onChange: (Int) -> Unit) {
+    val c = Palette.colors
+    var value by remember(share) { mutableFloatStateOf(share.toFloat()) }
+    val pct = (value / 10).roundToInt() * 10
+    val fresh = (goal * pct + 50) / 100
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.text)
+            Text("$pct% new", style = MaterialTheme.typography.titleMedium, color = c.text)
+        }
+        Text("$fresh new $what, ${goal - fresh} repeats", style = MaterialTheme.typography.bodySmall, color = c.muted)
+        Slider(
+            value = value, onValueChange = { value = it }, onValueChangeFinished = { onChange(pct) },
+            valueRange = NEW_SHARES.first.toFloat()..NEW_SHARES.last.toFloat(), steps = (NEW_SHARES.last - NEW_SHARES.first) / NEW_SHARES.step - 1,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

@@ -25,8 +25,8 @@ import wrklabs.chess.engine.Score
 import wrklabs.chess.ui.theme.Palette
 
 /*
- * The parts the screens that show a board have in common: review, analysis, a game against the bot and a lesson.
- * Each screen fills in its own middle (a card, a hint, a lesson's notes); the frame around it is the same.
+ * The parts the screens that show a board have in common: review, analysis, a game against the bot and the drills.
+ * Each screen fills in its own middle (a card, a hint, a drill's question); the frame around it is the same.
  */
 
 /**
@@ -50,7 +50,7 @@ val LocalBoardFits = staticCompositionLocalOf { false }
 fun boardCap(): Dp = LocalConfiguration.current.screenHeightDp.dp * 0.6f
 
 /**
- * A board screen: the board, the panel that goes with it (a card, the moves, a lesson's notes) and the footer, a toolbar or a bar of buttons.
+ * A board screen: the board, the panel that goes with it (a card, the moves, a hint) and the footer, a toolbar or a bar of buttons.
  * Narrow, they stack as [BoardBody] does, the board and the panel scrolling together above the footer. Wide ([isWide]),
  * the board takes the height of the screen on the left, and the panel scrolls on the right above the footer.
  *

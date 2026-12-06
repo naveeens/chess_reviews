@@ -74,6 +74,13 @@ class GameRepository(private val dbHelper: AppDatabaseHelper) {
         }
     }
 
+    /** Each reviewed game's accuracy, by key: all the games list needs, without reading every game's PGN. */
+    suspend fun accuracies(): Map<String, Double?> = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.query("game", arrayOf("key", "accuracy"), null, null, null, null, null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), if (c.isNull(1)) null else c.getDouble(1)) }
+        }
+    }
+
     suspend fun getAllGames(): List<GameRecord> = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
         val list = mutableListOf<GameRecord>()

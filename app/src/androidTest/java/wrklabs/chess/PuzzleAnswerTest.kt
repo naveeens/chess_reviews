@@ -24,7 +24,10 @@ class PuzzleAnswerTest {
 
     @Test fun aWrongMoveGetsTheLineAndTheGradeAndEachPlaysOnTheBoard() {
         var vm: PuzzleViewModel? = null
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { vm = PuzzleViewModel(); vm!!.loadSession() }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { vm = PuzzleViewModel(); vm!!.loadLibrary() }
+        // The list is read first; then a practice of its puzzles.
+        rule.waitUntil(20_000) { vm!!.library.value != null }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { vm!!.practise("Test", vm!!.library.value!!.map { it.card() }) }
         fun question() = vm!!.state.value as? PuzzleState.Question
         rule.waitUntil(20_000) { question()?.status == PuzzleStatus.Playing }
         val q = question()!!

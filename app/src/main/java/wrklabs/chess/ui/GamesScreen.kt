@@ -37,7 +37,7 @@ import wrklabs.chess.settings.AppSettings
 import wrklabs.chess.ui.theme.Palette
 
 @Composable
-fun GamesScreen(vm: GamesViewModel, settings: AppSettings, onOpen: (GameItem) -> Unit, onOpenSettings: () -> Unit, onOpenAnalysis: () -> Unit = {}) {
+fun GamesScreen(vm: GamesViewModel, settings: AppSettings, onOpen: (GameItem) -> Unit, onOpenSettings: () -> Unit, onOpenAnalysis: () -> Unit = {}, onBack: (() -> Unit)? = null, onMistakes: () -> Unit = {}) {
     val state by vm.state.collectAsState()
     val c = Palette.colors
     LaunchedEffect(Unit) { vm.reload() }
@@ -51,9 +51,7 @@ fun GamesScreen(vm: GamesViewModel, settings: AppSettings, onOpen: (GameItem) ->
 
     Column(Modifier.fillMaxSize()) {
         PageHeader(
-            "Games",
-            subtitle = if (settings.hasAccounts) (if (state.items.isNotEmpty()) "%,d games · ".format(state.items.size) else "") + listOf(settings.chesscomUser, settings.lichessUser).filter { it.isNotBlank() }.joinToString(" · ")
-            else if (state.items.isNotEmpty()) "%,d games".format(state.items.size) else null,
+            "Games", onBack = onBack,
             actions = {
                 IconTap(Icons.Default.Analytics, "Analysis board", onOpenAnalysis)
                 if (state.items.isNotEmpty()) {
@@ -74,7 +72,7 @@ fun GamesScreen(vm: GamesViewModel, settings: AppSettings, onOpen: (GameItem) ->
                 if (settings.hasAccounts) IconTap(Icons.Default.Refresh, "Refresh games", vm::refresh, enabled = !state.loading)
             },
         )
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = c.brand, trackColor = c.field)
+        if (state.loading || !state.complete) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = c.brand, trackColor = c.field)
 
         if (state.items.isNotEmpty()) {
             if (searching) SearchField(q.search) { text -> vm.setQuery { copy(search = text) } }
@@ -82,6 +80,8 @@ fun GamesScreen(vm: GamesViewModel, settings: AppSettings, onOpen: (GameItem) ->
             Text(summaryOf(visible), Modifier.padding(horizontal = 16.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
 
+        val batch by wrklabs.chess.Graph.batch.state.collectAsState()
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
             // Games played here (against Maia) need no account.
             !settings.hasAccounts && state.items.isEmpty() -> Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -116,9 +116,13 @@ fun GamesScreen(vm: GamesViewModel, settings: AppSettings, onOpen: (GameItem) ->
             }
             else -> LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.error?.let { err -> item { Text(err, color = c.danger, style = MaterialTheme.typography.bodySmall) } }
-                items(visible, key = { it.game.key }) { item -> GameRow(item, onClick = { onOpen(item) }) }
+                items(visible, key = { it.game.key }) { item -> GameRow(item, onClick = { onOpen(item) }, status = batchStatus(item, batch)) }
             }
         }
+        }
+        // Review the games in view in one go, or see how the batch is going.
+        // Its counts are of every game: not until they have all been read.
+        if (state.complete) BatchBar(visible, settings.reviewSpeed, onMistakes)
     }
 }
 
@@ -153,6 +157,7 @@ private fun FilterRow(q: GameQuery, vm: GamesViewModel) {
         FilterChipMenu("Reviewed", ReviewedFilter.entries, q.reviewed, { it.label }) { v -> vm.setQuery { copy(reviewed = v) } }
         FilterChipMenu("Date", DateFilter.entries, q.date, { it.label }) { v -> vm.setQuery { copy(date = v) } }
         FilterChipMenu("Opponent", OpponentFilter.entries, q.opponent, { it.label }) { v -> vm.setQuery { copy(opponent = v) } }
+        FilterChipMenu("Length", LengthFilter.entries, q.length, { it.label }) { v -> vm.setQuery { copy(length = v) } }
         if (q.active) Text(
             "Clear", Modifier.clip(RoundedCornerShape(10.dp)).clickable { vm.setQuery { cleared() } }.padding(horizontal = 10.dp, vertical = 8.dp),
             style = MaterialTheme.typography.labelLarge, color = Palette.colors.brand,
@@ -188,7 +193,7 @@ private fun <T> FilterChipMenu(label: String, options: List<T>, selected: T?, na
 }
 
 @Composable
-private fun GameRow(item: GameItem, onClick: () -> Unit) {
+internal fun GameRow(item: GameItem, status: String? = null, onClick: () -> Unit) {
     val c = Palette.colors
     val outcomeColor = when (item.outcome) {
         "win" -> c.win
@@ -219,7 +224,8 @@ private fun GameRow(item: GameItem, onClick: () -> Unit) {
                     when (item.outcome) { "win" -> "Won"; "loss" -> "Lost"; else -> "Draw" },
                     style = MaterialTheme.typography.labelLarge, color = outcomeColor,
                 )
-                if (item.accuracy != null) Chip(accuracyChip(item.accuracy), color = c.brandCard, textColor = c.brandCardText)
+                if (status != null) Chip(status, Modifier.testTag("batch-status"))
+                else if (item.accuracy != null) Chip(accuracyChip(item.accuracy), color = c.brandCard, textColor = c.brandCardText)
                 else if (item.reviewed) Chip("Reviewed")
             }
         }

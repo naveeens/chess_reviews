@@ -109,7 +109,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
             s.promotion?.let { PromotionPicker(board.turn, vm::choosePromotion, vm::cancelPromotion) }
             }) {
             MoveStrip(s.line, s.currentNodeId, null, vm::select, extraGrades = if (settings.moveFeedback && settings.analysisEngine) s.grades else emptyMap(), alternatives = { n -> n.parentId?.let { s.tree.nodes[it] }?.children.orEmpty().filter { it != n.id }.mapNotNull { s.tree.nodes[it] } })
-            // What you wrote about this move, for the lesson it may become; a tap edits it.
+            // What you wrote about this move; a tap edits it.
             s.currentNode.comment?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = c.text, modifier = Modifier.fillMaxWidth().clickable { commenting = true }.padding(horizontal = 16.dp, vertical = 6.dp).testTag("moveComment")) }
             // A card under it with a tab for each: the engine's lines, or what people of a rating do. Either one alone when the other is off.
             if (canSwitch) Segmented(
@@ -131,7 +131,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
     if (options) BoardOptions(settings, s.ratingPick, s.human?.elo, vm::pickRating, onDismiss = { options = false })
     if (loadFen) LoadFenDialog(onDismiss = { loadFen = false }, onLoad = { text -> vm.openFen(text).also { if (it) loadFen = false } })
     if (commenting) CommentDialog(s.currentNode.comment.orEmpty(), s.currentNodeId == ROOT_ID, { commenting = false }, vm::setComment)
-    if (saveLesson) LessonDialog(vm.pgn(), s.orientation, { saveLesson = false }, { Toast.makeText(context, "Saved. It is under Train, Opening lessons.", Toast.LENGTH_LONG).show() })
+    if (saveLesson) LineDialog(vm.pgn(), s.orientation, { saveLesson = false }, { Toast.makeText(context, "Saved. Pick it in Play, under Opening.", Toast.LENGTH_LONG).show() })
     if (loadPgn) LoadPgnDialog(onDismiss = { loadPgn = false }, onLoad = { text -> vm.openPgn(text).also { if (it) loadPgn = false } })
 }
 
@@ -355,7 +355,7 @@ private fun AnalysisToolbar(vm: AnalysisViewModel, onOptions: () -> Unit, onLoad
                 DropdownMenuItem(text = { Text("Set up from FEN…") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menu = false; onLoadFen() })
                 DropdownMenuItem(text = { Text("Copy FEN") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { menu = false; onCopyFen() })
                 DropdownMenuItem(text = { Text("Copy PGN") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { menu = false; onCopyPgn() })
-                DropdownMenuItem(text = { Text("Save as a lesson…") }, leadingIcon = { Icon(Icons.Default.School, null) }, onClick = { menu = false; onSaveLesson() })
+                DropdownMenuItem(text = { Text("Save as an opening line…") }, leadingIcon = { Icon(Icons.Default.School, null) }, onClick = { menu = false; onSaveLesson() })
                 DropdownMenuItem(text = { Text("New board") }, leadingIcon = { Icon(Icons.Default.Refresh, null) }, onClick = { menu = false; vm.reset() })
             }
         }

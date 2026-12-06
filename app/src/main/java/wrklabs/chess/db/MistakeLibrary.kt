@@ -76,17 +76,15 @@ object MistakeLibrary {
     }
 
     /**
-     * A set from [shown]: the cards due again (longest waiting first) and the new ones (costliest first), put together in
-     * [order], [size] of them (0: all, for an endless set). With nothing due or new, the first ones as shown.
+     * A set from [shown]: the cards due again (longest waiting first) and the new ones (costliest first), one of each in
+     * turn, [size] of them (0: all, for an endless set) with [newShare] percent new. With nothing due or new, the first
+     * ones as shown.
      */
-    fun session(
-        shown: List<MistakeEntry>, now: Long, size: Int = SESSION,
-        order: wrklabs.chess.settings.PractiseOrder = wrklabs.chess.settings.PractiseOrder.MIXED,
-    ): List<String> {
+    fun session(shown: List<MistakeEntry>, now: Long, size: Int = SESSION, newShare: Int = 50): List<String> {
         val again = shown.filter { it.carded && it.due <= now }.sortedWith(compareBy<MistakeEntry> { it.due }.thenByDescending { it.loss })
         val fresh = shown.filter { !it.carded }.sortedByDescending { it.loss }
-        val all = order.arrange(again, fresh).ifEmpty { shown }
-        return (if (size > 0) all.take(size) else all).map { it.id }
+        val all = wrklabs.chess.settings.pick(again, fresh, size, newShare).ifEmpty { if (size > 0) shown.take(size) else shown }
+        return all.map { it.id }
     }
 
     fun counts(all: List<MistakeEntry>): Map<Health, Int> = all.groupingBy { it.health }.eachCount()

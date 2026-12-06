@@ -5,8 +5,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import wrklabs.chess.Graph
 import wrklabs.chess.importer.FetchException
@@ -26,6 +26,12 @@ data class GameItem(
     val opponent get() = if (myColorIsWhite) game.black else game.white
     val opponentRating get() = if (myColorIsWhite) game.blackRating else game.whiteRating
     val myRating get() = if (myColorIsWhite) game.whiteRating else game.blackRating
+    /** How many full moves the game lasted, worked out from its PGN once. */
+    val moves: Int by lazy { game.moves ?: countMoves(game.pgn) }
+    /** False for a game that ended before a move was made (resigned or aborted at the start): there is nothing to review. */
+    val played: Boolean get() = moves > 0
+    /** Not reviewed yet, and has moves to review. */
+    val toReview: Boolean get() = !reviewed && played
 
     /** "win", "loss" or "draw" for the user. */
     val outcome: String
@@ -45,6 +51,10 @@ data class GamesUiState(
     val ready: Boolean = false,
     /** What is searched, filtered and sorted. Kept while the app runs, not between launches. */
     val query: GameQuery = GameQuery(),
+    /** False while only the newest few games are read, at startup: [items] is not every game yet, [total] is. */
+    val complete: Boolean = false,
+    /** How many games there are in all, known before they have all been read. */
+    val total: Int = 0,
 )
 
 class GamesViewModel : ViewModel() {
@@ -52,7 +62,6 @@ class GamesViewModel : ViewModel() {
     private val kv = Graph.kv
     private val repo = Graph.games
     private val json = Json { ignoreUnknownKeys = true }
-    private val serializer = ListSerializer(ImportedGame.serializer())
 
     private val _state = MutableStateFlow(GamesUiState())
     val state: StateFlow<GamesUiState> = _state.asStateFlow()
@@ -60,17 +69,32 @@ class GamesViewModel : ViewModel() {
     private var users = settings.value.chesscomUser.trim() to settings.value.lichessUser.trim()
     /** Every game known, by key. */
     private val known = java.util.concurrent.ConcurrentHashMap<String, ImportedGame>()
-    private var reviewed: Map<String, wrklabs.chess.db.GameRecord> = emptyMap()
+    /** Each reviewed game's accuracy, by key. */
+    private var reviewed: Map<String, Double?> = emptyMap()
     private var fetchedOnce = false
+    /** Every game held has been read, not only the newest few. */
+    private var complete = false
+    /** Until then, how many online games are held: counted, not read. */
+    private var held: Int? = null
 
     init {
         viewModelScope.launch {
+            // The home page shows the newest few at once; the rest are read after, which takes a while with thousands.
+            val first = Graph.imported.recent(sources(), FIRST)
+            if (first.isNotEmpty()) {
+                first.forEach { known[it.key] = it }
+                held = Graph.imported.count(sources())
+                publish()
+            }
             loadCache()
+            complete = true
             publish()
             if (settings.value.hasAccounts) refresh()
         }
         // A game finished against Maia joins the list.
-        viewModelScope.launch { Graph.play.gamesChanged.collect { publish() } }
+        viewModelScope.launch { Graph.play.gamesChanged.drop(1).collect { Graph.play.games().forEach { known[it.key] = it }; publish() } }
+        // A review saved (by the batch, or a game opened) shows its accuracy in the list.
+        viewModelScope.launch { wrklabs.chess.review.ReviewService.saved.collect { publish() } }
         viewModelScope.launch {
             settings.state.collect { s ->
                 val now = s.chesscomUser.trim() to s.lichessUser.trim()
@@ -79,12 +103,13 @@ class GamesViewModel : ViewModel() {
                     users = now
                     // Only the account that changed loses its games: taking one away leaves the other's alone.
                     val keep = keepAfterAccountChange(known.values, before, now).mapTo(HashSet()) { it.key }
-                    known.keys.filter { it !in keep }.forEach { known.remove(it) }
+                    val gone = known.keys.filter { it !in keep }
+                    gone.forEach { known.remove(it) }
+                    Graph.imported.delete(gone)
                     // What was remembered of a Chess.com archive goes with the games, or a name added back later would skip its months.
                     if (before.first != now.first) listOf(before.first, now.first).filter { it.isNotEmpty() }.forEach { kv.remove("$MEMORY_PREFIX${it.lowercase()}") }
                     fetchedOnce = false
                     publish()
-                    saveCache()
                     if (s.hasAccounts) refresh()
                 }
             }
@@ -107,9 +132,10 @@ class GamesViewModel : ViewModel() {
             val errors = mutableListOf<String>()
             fun newest(source: String) = known.values.filter { it.source == source }.maxOfOrNull { it.date } ?: 0L
             // Each month or hundred games shows up in the list as it arrives.
+            // Each batch is kept as it comes: only the new games are written, so an interrupted import keeps what it got.
             val take = { batch: List<ImportedGame> ->
                 batch.forEach { known[it.key] = it }
-                viewModelScope.launch { publish() }
+                viewModelScope.launch { Graph.imported.put(batch); publish() }
                 Unit
             }
             val chesscomSince = newest("chesscom")
@@ -127,7 +153,6 @@ class GamesViewModel : ViewModel() {
                 runCatching { OnlineFetcher.fetchLichessGames(lichess, lichessSince, take) }.onFailure { errors += message(it) }
             }
             for (job in jobs) job()
-            saveCache()
             fetchedOnce = true
             publish()
             _state.value = _state.value.copy(loading = false, error = errors.firstOrNull())
@@ -136,39 +161,33 @@ class GamesViewModel : ViewModel() {
 
     private fun message(e: Throwable) = (e as? FetchException)?.message ?: "Couldn't load your games."
 
+    /** The games the list shows: the accounts given, and the games played here, which need none. */
+    private fun sources() = listOfNotNull("chesscom".takeIf { users.first.isNotEmpty() }, "lichess".takeIf { users.second.isNotEmpty() }, wrklabs.chess.play.PlayStore.SOURCE)
+
     private suspend fun publish() {
-        reviewed = repo.getAllGames().associateBy { it.key }
+        reviewed = repo.accuracies()
         val (chesscom, lichess) = users
-        val online = known.values
-            .filter { (it.source == "chesscom" && chesscom.isNotEmpty()) || (it.source == "lichess" && lichess.isNotEmpty()) }
-            .map { g -> GameItem(g, if (g.source == "chesscom") chesscom else lichess, reviewed[g.key]?.accuracy, reviewed.containsKey(g.key)) }
-        // Games played here, against Maia, need no account.
-        val played = Graph.play.games().map { g -> GameItem(g, PlayViewModel.ME, reviewed[g.key]?.accuracy, reviewed.containsKey(g.key)) }
-        val items = (online + played).sortedByDescending { it.game.date }
-        _state.value = _state.value.copy(items = items, ready = items.isNotEmpty() || fetchedOnce || !(chesscom.isNotEmpty() || lichess.isNotEmpty()))
+        val shown = sources()
+        val items = known.values
+            .filter { it.source in shown }
+            .map { g ->
+                val me = when (g.source) { "chesscom" -> chesscom; "lichess" -> lichess; else -> PlayViewModel.ME }
+                GameItem(g, me, reviewed[g.key], reviewed.containsKey(g.key))
+            }
+            .sortedByDescending { it.game.date }
+        _state.value = _state.value.copy(
+            items = items, ready = items.isNotEmpty() || fetchedOnce || !(chesscom.isNotEmpty() || lichess.isNotEmpty()),
+            complete = complete, total = if (!complete && held != null) held!! else items.size,
+        )
     }
 
-    // The list is kept in chunks: one database row can't be read back if it grows past a couple of megabytes.
     private suspend fun loadCache() {
-        val chunks = kv.get(CHUNKS_KEY)?.toIntOrNull() ?: return
-        for (i in 0 until chunks) {
-            val games = kv.get("$CHUNK_PREFIX$i")?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() } ?: continue
-            games.forEach { known[it.key] = it }
-        }
-    }
-
-    private suspend fun saveCache() {
-        val (chesscom, lichess) = users
-        // Only games of the accounts now set up are kept.
-        val all = known.values.filter { (it.source == "chesscom" && chesscom.isNotEmpty()) || (it.source == "lichess" && lichess.isNotEmpty()) }.sortedByDescending { it.date }.chunked(CHUNK)
-        all.forEachIndexed { i, chunk -> kv.set("$CHUNK_PREFIX$i", json.encodeToString(serializer, chunk)) }
-        kv.set(CHUNKS_KEY, all.size.toString())
+        Graph.imported.all().forEach { known[it.key] = it }
     }
 
     private companion object {
-        const val CHUNK = 100
-        const val CHUNKS_KEY = "games.imported.v2.chunks"
-        const val CHUNK_PREFIX = "games.imported.v2."
+        /** The games read first, for the home page. */
+        const val FIRST = 10
         // v2: the v1 memories could be out of step with the games held (see keepAfterAccountChange), so they are not trusted.
         const val MEMORY_PREFIX = "games.chesscom.archives.v2."
     }

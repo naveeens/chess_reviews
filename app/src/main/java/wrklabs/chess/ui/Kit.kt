@@ -1,5 +1,6 @@
 package wrklabs.chess.ui
 
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -28,11 +29,12 @@ import wrklabs.chess.ui.theme.Palette
 
 /** A screen's title and, below it, one line about what it shows. */
 @Composable
-fun PageHeader(title: String, modifier: Modifier = Modifier, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
+fun PageHeader(title: String, modifier: Modifier = Modifier, subtitle: String? = null, onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     Row(
-        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        modifier = modifier.fillMaxWidth().padding(start = if (onBack != null) 4.dp else 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onBack != null) IconTap(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack, size = 44, modifier = Modifier.padding(end = 4.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.headlineSmall, color = Palette.colors.text)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.colors.muted)
@@ -89,7 +91,8 @@ fun RButton(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(18.dp))
-        Text(text, color = fg, style = MaterialTheme.typography.labelLarge)
+        // An arrow alone needs no text beside it (what it does goes in the modifier's semantics).
+        if (text.isNotEmpty()) Text(text, color = fg, style = MaterialTheme.typography.labelLarge)
     }
 }
 

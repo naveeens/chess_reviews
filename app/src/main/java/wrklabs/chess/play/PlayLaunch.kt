@@ -2,7 +2,7 @@ package wrklabs.chess.play
 
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** A game to start from a given position, asked for from another screen (a review, an opening lesson). */
+/** A game to start from a given position, asked for from another screen (a review, the analysis board). */
 data class PlayRequest(
     val fen: String,
     /** The side the user plays; the side to move when null. */
@@ -18,4 +18,9 @@ data class PlayRequest(
 /** The hand-over from the screen that asks to the Play screen. The Play screen takes the request and clears it. */
 object PlayLaunch {
     val request = MutableStateFlow<PlayRequest?>(null)
+}
+
+/** A drill to open on the home page, from elsewhere (a finished batch review opens Your mistakes). */
+object DrillLaunch {
+    val request = MutableStateFlow<wrklabs.chess.ui.Drill?>(null)
 }

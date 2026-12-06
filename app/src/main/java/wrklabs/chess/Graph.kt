@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import wrklabs.chess.billing.BillingManager
 import wrklabs.chess.billing.ProAccess
 import wrklabs.chess.db.AppDatabaseHelper
@@ -28,6 +29,8 @@ object Graph {
         private set
     lateinit var kv: KvRepository
         private set
+    lateinit var imported: wrklabs.chess.db.ImportedRepository
+        private set
     lateinit var engine: StockfishEngine
         private set
     lateinit var reviews: ReviewService
@@ -39,6 +42,9 @@ object Graph {
     lateinit var play: wrklabs.chess.play.PlayStore
         private set
     lateinit var pro: ProAccess
+        private set
+    /** Reviews games one after another, on the app's engine, while no screen needs it. */
+    lateinit var batch: wrklabs.chess.review.BatchReviewer
         private set
     lateinit var billing: BillingManager
         private set
@@ -53,14 +59,20 @@ object Graph {
         cards = CardRepository(db)
         puzzles = PuzzleRepository(db, app)
         kv = KvRepository(db)
+        imported = wrklabs.chess.db.ImportedRepository(db)
         engine = StockfishEngine(app)
         reviews = ReviewService(app, engine, games)
         maia = MaiaEngine(app)
         scanner = wrklabs.chess.scan.BoardScanner(app)
-        play = wrklabs.chess.play.PlayStore(kv)
+        play = wrklabs.chess.play.PlayStore(kv, imported)
         pro = ProAccess(app)
+        batch = wrklabs.chess.review.BatchReviewer(games, kv, { settings.value }, { pro.owned.value }, { reviews })
         billing = BillingManager(app, CoroutineScope(SupervisorJob() + Dispatchers.Main)) { pro.set(it) }.also { it.startConnection() }
         wrklabs.chess.sound.SoundPlayer.init(app)
+        // The drills kept their pace and best scores here until 1.8; they keep nothing now.
+        app.deleteSharedPreferences("squares")
+        // The opening lessons kept a card for each position you got wrong until 1.8; the lessons are gone, so are they.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { cards.dropLineCards() } }
         ready = true
     }
 

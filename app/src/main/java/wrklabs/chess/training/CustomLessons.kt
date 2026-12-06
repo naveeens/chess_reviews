@@ -31,7 +31,7 @@ object CustomLessons {
         if (chapters.isEmpty() || chapters.all { it.tree.nodes.size <= 1 }) return@withContext "No moves found in that."
         val text = chapters.filter { it.tree.nodes.size > 1 }.mapIndexed { i, c ->
             val headers = linkedMapOf<String, String>()
-            headers["Event"] = (if (i == 0) title.trim().takeIf { it.isNotEmpty() } else null) ?: c.headers["Event"]?.takeIf { it != "?" && it.isNotBlank() } ?: "My lesson"
+            headers["Event"] = (if (i == 0) title.trim().takeIf { it.isNotEmpty() } else null) ?: c.headers["Event"]?.takeIf { it != "?" && it.isNotBlank() } ?: "My line"
             headers["Result"] = "*"
             headers["Learn"] = c.headers["Learn"] ?: if (side == PieceColor.WHITE) "white" else "black"
             c.headers["FEN"]?.let { headers["SetUp"] = "1"; headers["FEN"] = it }

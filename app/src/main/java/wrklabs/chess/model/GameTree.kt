@@ -16,7 +16,7 @@ data class MoveNode(
     val from: String? = null,
     val to: String? = null,
     val clock: Double? = null,
-    /** What a lesson says about this position, after the move that led to it. */
+    /** A note on this position, after the move that led to it. */
     val comment: String? = null,
     /** Numeric annotation glyphs, PGN's $1 (!), $2 (?), $14 (slightly better for white) and so on. */
     val nags: List<Int> = emptyList(),

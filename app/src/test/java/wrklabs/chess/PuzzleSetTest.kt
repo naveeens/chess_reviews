@@ -14,18 +14,22 @@ class PuzzleSetTest {
     }
 
     @Test
-    fun theSetHasTheLevelsItWasBuiltWith() {
-        assertEquals(1000, puzzles.size)
-        assertEquals(1000, puzzles.map { it.id }.toSet().size)
-        assertEquals(mapOf("easy" to 300, "medium" to 450, "hard" to 250), puzzles.groupingBy { it.level }.eachCount())
-        assertTrue(puzzles.all { it.rating >= 1800 })
-        assertEquals((1..1000).toList(), puzzles.map { it.seq })
+    fun theSetSpreadsOverTheRatingsAndKeepsTheFirstThousand() {
+        // tools/puzzles/select.py: the first set's 1000 under their numbers, then about 250 a 100 points from 600 to 2600.
+        assertTrue(puzzles.size in 4000..6000)
+        assertEquals(puzzles.size, puzzles.map { it.id }.toSet().size)
+        assertEquals((1..puzzles.size).toList(), puzzles.map { it.seq })
+        assertTrue(puzzles.take(1000).all { it.rating >= 1800 })
+        assertTrue(puzzles.all { it.rating in 600..2700 })
+        assertTrue(puzzles.count { it.rating < 1200 } >= 1000)
+        // The level says how hard, by rating.
+        for (p in puzzles) assertEquals(p.id, if (p.rating < 1200) "easy" else if (p.rating < 1800) "medium" else "hard", p.level)
     }
 
     @Test
     fun everyLinePlaysOutAndEndsOnYourMove() {
         for (p in puzzles) {
-            assertTrue("${p.id}: a line ends on your move", p.moves.size % 2 == 0 && p.yourMoves >= 2)
+            assertTrue("${p.id}: a line ends on your move", p.moves.size % 2 == 0 && p.yourMoves >= 1)
             var board = ChessBoard.fromFen(p.fen)
             for (uci in p.moves) {
                 val move = board.legalMoves().find { it.uci == uci }

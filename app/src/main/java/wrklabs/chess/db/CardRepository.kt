@@ -130,6 +130,9 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
         ids.distinct().mapNotNull { found[it] }
     }
 
+    /** Removes the cards the opening lessons made, from before 1.8. */
+    suspend fun dropLineCards() = withContext(Dispatchers.IO) { dbHelper.writableDatabase.delete("card", "kind = 'line'", null) }
+
     suspend fun recordResult(id: String, solved: Boolean, now: Long = System.currentTimeMillis(), kind: String = "mistake") = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
         var currentBox = 0
@@ -195,7 +198,8 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
             SELECT
                 count(*) AS total,
                 coalesce(sum(case when c.id IS NOT NULL AND c.due <= ? then 1 else 0 end), 0) AS due,
-                coalesce(sum(case when c.box >= 4 then 1 else 0 end), 0) AS mastered
+                coalesce(sum(case when c.box >= 4 then 1 else 0 end), 0) AS mastered,
+                coalesce(sum(case when c.id IS NULL then 1 else 0 end), 0) AS fresh
             FROM move m
             JOIN game g ON g.key = m.game_key
             LEFT JOIN card c ON c.id = (m.game_key || '#' || m.i)
@@ -205,7 +209,7 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
             """.trimIndent(),
             arrayOf(now.toString()),
         ).use { cursor ->
-            if (cursor.moveToNext()) CardSummary(total = cursor.getInt(0), due = cursor.getInt(1), mastered = cursor.getInt(2))
+            if (cursor.moveToNext()) CardSummary(total = cursor.getInt(0), due = cursor.getInt(1), mastered = cursor.getInt(2), fresh = cursor.getInt(3), today = countToday(db, "mistake", now))
             else CardSummary(0, 0, 0)
         }
     }
@@ -240,32 +244,6 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
         }
     }
 
-    /** Opening positions you got wrong and are due again, oldest first. */
-    suspend fun getDueLines(now: Long = System.currentTimeMillis(), limit: Int = 20): List<DueLine> = withContext(Dispatchers.IO) {
-        dbHelper.readableDatabase.query("card", arrayOf("id", "box", "due", "lapses"), "kind = 'line' AND due <= ?", arrayOf(now.toString()), null, null, "due ASC", limit.toString()).use { c ->
-            buildList { while (c.moveToNext()) add(DueLine(c.getString(0), c.getInt(1), c.getLong(2), c.getInt(3))) }
-        }
-    }
-
-    suspend fun getLineSummary(now: Long = System.currentTimeMillis()): LineSummary = withContext(Dispatchers.IO) {
-        dbHelper.readableDatabase.rawQuery(
-            "SELECT count(*), coalesce(sum(case when due <= ? then 1 else 0 end), 0), coalesce(sum(case when box >= 4 then 1 else 0 end), 0) FROM card WHERE kind = 'line'",
-            arrayOf(now.toString()),
-        ).use { c -> if (c.moveToNext()) LineSummary(c.getInt(0), c.getInt(1), c.getInt(2)) else LineSummary(0, 0, 0) }
-    }
-
-    /**
-     * A position from an opening lesson, got right or wrong at the first try. A wrong one makes a card that is due now;
-     * a right one only counts toward a card that already exists, so lines you know never turn into cards.
-     */
-    suspend fun recordLine(id: String, solved: Boolean, now: Long = System.currentTimeMillis()) {
-        if (solved) {
-            val known = withContext(Dispatchers.IO) { dbHelper.readableDatabase.query("card", arrayOf("id"), "id = ?", arrayOf(id), null, null, null).use { it.moveToNext() } }
-            if (!known) return
-        }
-        recordResult(id, solved, now, kind = "line")
-    }
-
     private fun readCardPuzzle(cursor: Cursor): MistakeCardPuzzle {
         val winBefore = cursor.getDouble(cursor.getColumnIndexOrThrow("win_before"))
         val winAfter = cursor.getDouble(cursor.getColumnIndexOrThrow("win_after"))
@@ -296,9 +274,18 @@ class CardRepository(private val dbHelper: AppDatabaseHelper) {
 data class CardSummary(
     val total: Int,
     val due: Int,
-    val mastered: Int
+    val mastered: Int,
+    /** Mistakes never practised yet, such as the ones from a game just reviewed. */
+    val fresh: Int = 0,
+    /** Practised today, toward the daily goal. */
+    val today: Int = 0,
 )
 
-data class DueLine(val id: String, val box: Int, val due: Long, val lapses: Int)
+/** Midnight today, on this phone's clock. */
+fun startOfToday(now: Long = System.currentTimeMillis()): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = now; set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis
 
-data class LineSummary(val total: Int, val due: Int, val learned: Int)
+/** How many cards of [kind] were answered today: each counts once, however often it came up. */
+internal fun countToday(db: android.database.sqlite.SQLiteDatabase, kind: String, now: Long = System.currentTimeMillis()): Int =
+    db.rawQuery("SELECT count(*) FROM card WHERE kind = ? AND last >= ?", arrayOf(kind, startOfToday(now).toString())).use { if (it.moveToNext()) it.getInt(0) else 0 }

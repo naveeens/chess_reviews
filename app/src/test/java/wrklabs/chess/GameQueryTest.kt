@@ -91,4 +91,42 @@ class GameQueryTest {
         assertEquals(TimeGroup.Rapid, TimeGroup.of("rapid")); assertEquals(TimeGroup.Rapid, TimeGroup.of("something new"))
         assertEquals(TimeGroup.Classical, TimeGroup.of("correspondence")); assertEquals(TimeGroup.Casual, TimeGroup.of("casual"))
     }
+
+    @Test fun countsFullMovesOfTheMainLineOnly() {
+        val pgn = """[Event "Live"]
+[White "a"]
+[Black "b"]
+
+1. e4 { [%clk 0:03:00] } 1... e5 { [%clk 0:02:59] } 2. Nf3 $1 Nc6 (2... d6 3. d4) 3. Bb5 a6 {A comment (with brackets) 4. O-O}
+4. O-O Nf6 5. Qxf7+?? Kxf7 6. Bc4+ d5 7. exd5 1-0"""
+        assertEquals(7, countMoves(pgn))          // 13 plies: White's 7th counts
+        assertEquals(1, countMoves("1. e4 *"))
+        assertEquals(0, countMoves("[Event \"x\"]\n\n*"))
+        assertEquals(2, countMoves("1. e4 e5 2. e8=Q+ 0-0 1/2-1/2"))
+    }
+
+    @Test fun lengthFilterAndSorts() {
+        fun long(key: String, moves: Int) = item(key, key).let { GameItem(it.game.copy(pgn = (1..moves).joinToString(" ") { n -> "$n. Nf3 Nf6" } + " *"), "me", null, false) }
+        val list = listOf(long("s", 20), long("m", 21), long("l", 60), long("v", 61), long("t", 3))
+        fun k(q: GameQuery) = q.apply(list, now).map { it.game.key }
+        assertEquals(setOf("s", "t"), k(GameQuery(length = LengthFilter.Short)).toSet())
+        assertEquals(listOf("m"), k(GameQuery(length = LengthFilter.Medium)))
+        assertEquals(listOf("l"), k(GameQuery(length = LengthFilter.Long)))
+        assertEquals(listOf("v"), k(GameQuery(length = LengthFilter.VeryLong)))
+        assertEquals(listOf("v", "l", "m", "s", "t"), k(GameQuery(sort = GameSort.Longest)))
+        assertEquals(listOf("t", "s", "m", "l", "v"), k(GameQuery(sort = GameSort.Shortest)))
+        assertEquals(1, GameQuery(length = LengthFilter.Long).filtersOn)
+        assertNull(GameQuery(length = LengthFilter.Long).cleared().length)
+    }
+
+    @Test fun gamesWithNoMovesAreNotOfferedForReview() {
+        // A Chess.com game resigned before the first move: tags, then just the result.
+        val empty = item("e", "e").let { GameItem(it.game.copy(pgn = "[Event \"Live Chess\"]\n[Result \"0-1\"]\n\n0-1\n"), "me", null, false) }
+        val played = item("p", "p").let { GameItem(it.game.copy(pgn = "1. e4 e5 0-1"), "me", null, false) }
+        assertEquals(0, empty.moves)
+        assertTrue(!empty.played && !empty.toReview)
+        assertTrue(played.toReview)
+        assertEquals(listOf("p"), GameQuery(reviewed = ReviewedFilter.NotYet).apply(listOf(empty, played), now).map { it.game.key })
+        assertEquals(emptyList<String>(), GameQuery(reviewed = ReviewedFilter.Reviewed).apply(listOf(empty, played), now).map { it.game.key })
+    }
 }

@@ -28,7 +28,7 @@ data class BackupInfo(val platform: String, val exportedAt: Long, val dbVersion:
 
 /**
  * Everything the app keeps, in one zip that the desktop app and the Android app both write and read: the database (games,
- * reviews, mistakes and puzzles with their cards, notes, games against Maia), the settings, and the lessons you made.
+ * reviews, mistakes and puzzles with their cards, notes, games against Maia), the settings, and the opening lines you saved.
  * Importing one replaces what is here; what was here is kept first, in [previous], so it can be put back.
  *
  * The same file in both apps.
@@ -47,7 +47,7 @@ object Backup {
      * The tables each database version added, so a backup from a newer app can still be read by an older one: a version
      * this app doesn't have only added tables it never reads, and they are dropped. A version not listed can't be read.
      */
-    private val ADDED_TABLES = mapOf(5 to listOf("answer"))
+    private val ADDED_TABLES = mapOf(5 to listOf("answer"), 6 to listOf("imported"), 7 to emptyList())
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -104,7 +104,7 @@ object Backup {
                         name == MANIFEST -> manifest = runCatching { json.parseToJsonElement(zip.readBytes().decodeToString()).jsonObject }.getOrNull()
                         name == SETTINGS -> settings = runCatching { readSettings(zip.readBytes().decodeToString()) }.getOrDefault(emptyMap())
                         name == DB || name == WAL -> File(dir, name).outputStream().use { zip.copyTo(it) }
-                        // Only lessons by their own kind of name: nothing in a zip can write anywhere else.
+                        // Only saved lines by their own kind of name: nothing in a zip can write anywhere else.
                         name.startsWith(LESSONS) && lessonName.matches(name.removePrefix(LESSONS)) ->
                             File(dir, name).apply { parentFile?.mkdirs() }.outputStream().use { zip.copyTo(it) }
                     }

@@ -46,6 +46,8 @@ private fun count(n: Int) = "%,d".format(n)
 @Composable
 fun MistakeList(vm: TrainViewModel, onOpenGames: () -> Unit) {
     val c = Palette.colors
+    // Read each time the list opens, and coming back to it from a practice, so it shows the answers just given.
+    LaunchedEffect(Unit) { vm.loadLibrary() }
     val all = vm.library.collectAsState().value
     val f by vm.filter.collectAsState()
     if (all == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = c.brand) }; return }
@@ -71,21 +73,21 @@ fun MistakeList(vm: TrainViewModel, onOpenGames: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)) {
                     // On a phone four options with their counts don't fit side by side: a row of pills that scrolls.
                     Pills(
-                        listOf<Pair<Phase?, String>>(null to "All ${count(n(f.copy(phase = null)))}") + Phase.entries.map { it to "${it.label} ${count(n(f.copy(phase = it)))}" },
+                        listOf<Pair<Phase?, String>>(null to "All (${count(n(f.copy(phase = null)))})") + Phase.entries.map { it to "${it.label} (${count(n(f.copy(phase = it)))})" },
                         f.phase, { vm.setFilter(f.copy(phase = it)) }, Modifier.testTag("phase-filter"),
                     )
                     Pills(
-                        listOf<Pair<Kind?, String>>(null to "Any kind") + Kind.entries.map { it to "${it.plural} ${count(n(f.copy(kind = it)))}" },
+                        listOf<Pair<Kind?, String>>(null to "Any kind") + Kind.entries.map { it to "${it.plural} (${count(n(f.copy(kind = it)))})" },
                         f.kind, { vm.setFilter(f.copy(kind = it)) }, Modifier.testTag("kind-filter"),
                     )
                     HealthPanel(health, f.health) { vm.setFilter(f.copy(health = if (f.health == it) null else it)) }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         val settings by wrklabs.chess.Graph.settings.state.collectAsState()
-                        val practiseIds = remember(shown, settings.practiseSize, settings.practiseOrder) { MistakeLibrary.session(shown, now, settings.practiseSize, settings.practiseOrder) }
+                        val practiseIds = remember(shown) { MistakeLibrary.session(shown, now, 0) }
                         val ids = practiseIds
                         RButton(
-                            when { shown.isEmpty() -> "Nothing here"; due > 0 -> practiseLabel(ids.size, settings.practiseSize); else -> practiseLabel(ids.size, settings.practiseSize) + " anyway" },
-                            { vm.practise(f.label, ids, endless = settings.practiseSize == 0) },
+                            when { shown.isEmpty() -> "Nothing here"; due > 0 -> practiseLabel(ids.size); else -> practiseLabel(ids.size) + " anyway" },
+                            { vm.practise(f.label, ids, endless = true) },
                             Modifier.testTag("practise-view"), enabled = ids.isNotEmpty(),
                         )
                         Spacer(Modifier.weight(1f))
@@ -110,7 +112,7 @@ fun MistakeList(vm: TrainViewModel, onOpenGames: () -> Unit) {
 /** The set's health as one bar, and under it the four kinds, each a filter (picked again to clear it). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HealthPanel(counts: Map<Health, Int>, picked: Health?, onPick: (Health) -> Unit) {
+internal fun HealthPanel(counts: Map<Health, Int>, picked: Health?, onPick: (Health) -> Unit) {
     val c = Palette.colors
     val total = counts.values.sum().coerceAtLeast(1)
     RCard(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
@@ -195,7 +197,7 @@ internal fun dueLabel(e: MistakeEntry, now: Long): String {
 
 /** A row of pills, one picked, that scrolls sideways when it is wider than the screen. */
 @Composable
-private fun <T> Pills(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+internal fun <T> Pills(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
     val c = Palette.colors
     Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((value, label) in options) {

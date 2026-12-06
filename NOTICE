@@ -58,7 +58,6 @@ Bundled third-party material:
     ICLR 2026. The full source of this app is public at https://github.com/naveeens/chess_reviews.
   - Stockfish: GNU GPL v3, https://github.com/official-stockfish/Stockfish
   - Move sounds: Lichess mobile app "Standard" set, GPL/AGPL, see SOUNDS.md
-  - Chess pieces: cburnett set by Colin M. L. Burnett (GPL v2+ / BSD / GFDL)
   - Puzzles (Lichess puzzle database) and opening names (lichess-org/chess-openings): CC0
   - DM Sans, JetBrains Mono: SIL Open Font License 1.1
   - Roboto Slab: Apache License 2.0

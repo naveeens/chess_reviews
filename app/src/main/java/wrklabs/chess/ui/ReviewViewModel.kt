@@ -223,6 +223,16 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch { book = service.openings() }
+        // A review saved elsewhere (by the batch) while the open game had none shows here.
+        viewModelScope.launch {
+            ReviewService.saved.collect { key ->
+                val st = _state.value
+                val info = st.info ?: return@collect
+                if (key != info.key || st.reviewing || st.report != null) return@collect
+                val stored = service.stored(info.key, listOf(st.tree.nodes.getValue(ROOT_ID)) + st.mainline) ?: return@collect
+                _state.update { it.copy(report = stored.report, points = stored.points) }
+            }
+        }
         // Buying Pro while the limit is showing lets the review go ahead.
         viewModelScope.launch {
             Graph.pro.owned.collect { owned ->
@@ -235,7 +245,9 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Opens a game: its saved review if it has one, else a review is started when the settings say so. */
-    fun open(game: ImportedGame, me: String) {
+    fun open(listed: ImportedGame, me: String) {
+        // The list reads games without their PGN: it is read here, one row by its key.
+        val game = if (listed.pgn.isEmpty()) listed.copy(pgn = Graph.imported.pgnNow(listed.key).orEmpty()) else listed
         reviewJob?.cancel()
         liveJob?.cancel()
         replyJob?.cancel()
@@ -260,6 +272,7 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
             val named = service.openings().openingOf(line)
             _state.update { it.copy(gameOpening = named) }
             val stored = service.stored(info.key, line)
+            // A game the batch is on is taken off it: the batch passes over it once this review is saved.
             if (stored != null) _state.update { it.copy(report = stored.report, points = stored.points) }
             else if (settings.value.autoReview && mainline.isNotEmpty()) review()
         }

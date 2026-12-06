@@ -8,7 +8,7 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
 
     companion object {
         const val DATABASE_NAME = "chess_reviews.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 7
 
         @Volatile
         private var instance: AppDatabaseHelper? = null
@@ -116,6 +116,7 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
             db.execSQL("CREATE INDEX idx_card_due ON card (due)")
             createPuzzleTable(db)
             createNoteTable(db)
+            createImportedTable(db)
 
             db.setTransactionSuccessful()
         } finally {
@@ -132,6 +133,42 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_N
         }
         if (oldVersion < 3) createPuzzleTable(db)
         if (oldVersion < 4) createNoteTable(db)
+        // 5 was a build with an "answer" table, since dropped; a backup from it may still come this way.
+        if (oldVersion < 6) {
+            createImportedTable(db)
+            ImportedRepository.moveFromKv(db)
+        }
+        if (oldVersion < 7) {
+            if (oldVersion == 6) db.execSQL("ALTER TABLE imported ADD COLUMN moves INTEGER")
+            ImportedRepository.moveMaiaFromKv(db)
+            ImportedRepository.fillMoves(db)
+        }
+    }
+
+    /**
+     * Version 6: the games brought in from Chess.com and Lichess, a row each. Until 6 they were kept as JSON in kv, in
+     * chunks of a hundred, all written again whenever one game came in.
+     */
+    private fun createImportedTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS imported (
+                key TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                white TEXT NOT NULL,
+                black TEXT NOT NULL,
+                white_rating INTEGER,
+                black_rating INTEGER,
+                result TEXT NOT NULL,
+                time_class TEXT NOT NULL,
+                pgn TEXT NOT NULL,
+                date INTEGER NOT NULL,
+                -- Version 7: how many moves the game lasted, so the list needn't read every PGN.
+                moves INTEGER
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_imported_date ON imported (date)")
     }
 
     /** Version 4: your own notes on mistake cards and puzzles, kept apart from the cards so a result never wipes one. */

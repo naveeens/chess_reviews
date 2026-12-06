@@ -173,10 +173,14 @@ class ReviewService(
             )
         }
         games.insertOrReplaceGame(record, rows)
+        _saved.tryEmit(info.key)
     }
 
     companion object {
         private const val LOOKED_MAX = 400
+        private val _saved = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 64)
+        /** The key of every game whose review is saved, from any review: one opened on its own or the batch's. */
+        val saved: kotlinx.coroutines.flow.SharedFlow<String> = _saved
         /** Reviews saved under an older value are made again, so a change to the grading reaches games already reviewed. */
         const val VERSION = MoveClassifier.RULES_VERSION
 

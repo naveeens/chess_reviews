@@ -89,7 +89,7 @@ fun ColumnScope.BackupSection() {
             text = {
                 Text(
                     "${if (undo) "From before the last import" else "From ${source(s.info)}"}: ${contents(s.info)}.\n\n" +
-                        "It replaces everything on this phone: games, reviews, mistakes, puzzles, notes, lessons and settings. " +
+                        "It replaces everything on this phone: games, reviews, mistakes, puzzles, notes, your opening lines and settings. " +
                         "What's here now is kept, so you can put it back. The app restarts afterwards.",
                 )
             },
@@ -120,7 +120,7 @@ internal fun source(info: BackupInfo): String {
 
 internal fun contents(info: BackupInfo): String {
     fun n(v: Int, one: String, many: String = one + "s") = "%,d %s".format(v, if (v == 1) one else many)
-    return "${n(info.games, "reviewed game")}, ${n(info.cards, "practice card")}, ${n(info.lessons, "lesson file")}"
+    return "${n(info.games, "reviewed game")}, ${n(info.cards, "practice card")}, ${n(info.lessons, "opening line file")}"
 }
 
 /** Starts the app afresh, so everything is read from the data just put in place. */
