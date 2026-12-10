@@ -3,11 +3,19 @@ package wrklabs.chess.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import wrklabs.chess.Graph
@@ -15,6 +23,8 @@ import wrklabs.chess.classifier.MoveClass
 import wrklabs.chess.classifier.MoveClassifier
 import wrklabs.chess.classifier.Opening
 import wrklabs.chess.classifier.ReviewedPosition
+import wrklabs.chess.db.RecentAnalyses
+import wrklabs.chess.db.SavedAnalysis
 import wrklabs.chess.engine.AnalyzeRequest
 import wrklabs.chess.engine.EngineLine
 import wrklabs.chess.engine.PieceColor
@@ -120,6 +130,12 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
     private var defaultElo = 1500
     private val humanCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, Float>>()
     private var book: wrklabs.chess.classifier.OpeningsBook? = null
+    private val recent = Graph.recentAnalyses
+    /** Which saved board this is: a new one for each position opened or new board, the saved one's when one is reopened. */
+    private var sessionId = newSessionId()
+    private val _saved = MutableStateFlow<List<SavedAnalysis>>(emptyList())
+    /** The other boards analysed lately, newest first (read with [loadRecent]). */
+    val saved: StateFlow<List<SavedAnalysis>> = _saved.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -127,12 +143,65 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
             loadHuman()
         }
         viewModelScope.launch {
+            // The board as it was last left, unless something else was opened meanwhile.
+            val untouched = sessionId
+            recent.all().firstOrNull()?.let { if (sessionId == untouched) restore(it) }
             book = service.openings()
             _state.update { it.copy(opening = book?.openingOf(listOf(it.currentNode))) }
             engine.start()
             live()
         }
+        // Saved a second after it settles, and at once when the app goes to the background (saveNow).
+        viewModelScope.launch {
+            @OptIn(FlowPreview::class)
+            state.map { Snapshot(it.tree, it.currentNodeId, it.orientation, it.engineIds, it.info) }
+                .distinctUntilChanged().drop(1).debounce(SAVE_AFTER_MS).collect { save() }
+        }
     }
+
+    private data class Snapshot(val tree: GameTree, val at: String, val orientation: PieceColor, val engineIds: Set<String>, val info: GameInfo?)
+
+    // ── Saved boards ──
+
+    /** Saves the board now, on a scope of its own so it finishes even as the app goes away. */
+    fun saveNow() { saveScope.launch { save() } }
+
+    private suspend fun save() {
+        val s = _state.value
+        if (!RecentAnalyses.worthKeeping(s.tree)) return
+        val info = s.info
+        recent.put(
+            SavedAnalysis(
+                sessionId, s.tree, s.currentNodeId, s.orientation == PieceColor.WHITE, s.engineIds,
+                info?.white, info?.black, info?.whiteRating, info?.blackRating, info?.result, System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    fun loadRecent() { viewModelScope.launch { _saved.value = recent.all().filter { it.id != sessionId } } }
+
+    /** Opens a saved board as it was left; the board on show now is saved first. */
+    fun openSaved(a: SavedAnalysis) {
+        viewModelScope.launch { save(); restore(a) }
+    }
+
+    fun forget(id: String) {
+        _saved.value = _saved.value.filter { it.id != id }
+        viewModelScope.launch { recent.remove(id) }
+    }
+
+    private fun restore(a: SavedAnalysis) {
+        if (a.tree.nodes[ROOT_ID] == null) return
+        sessionId = a.id
+        val info = if (a.white != null || a.black != null)
+            GameInfo("saved", "saved", a.white.orEmpty(), a.black.orEmpty(), a.whiteRating, a.blackRating, a.result ?: "*", "", a.savedAt) else null
+        replyJob?.cancel(); lineJob?.cancel()
+        _state.value = AnalysisUiState(info = info, tree = a.tree, orientation = if (a.whiteBelow) PieceColor.WHITE else PieceColor.BLACK, engineIds = a.engineIds)
+        goTo(a.tree, if (a.at in a.tree.nodes) a.at else ROOT_ID, quiet = true)
+    }
+
+    /** A new position on the board: it gets a place of its own among the saved ones. */
+    private fun fresh() { sessionId = newSessionId() }
 
     /** The screen is on or off: off, the engine is left alone (a review may be using it). */
     fun setActive(on: Boolean) {
@@ -159,6 +228,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
             me.any { it.equals(parsed.black, true) } -> PieceColor.BLACK
             else -> null
         }
+        fresh()
         val info = GameInfo("pgn", "pgn", parsed.white, parsed.black, parsed.whiteElo, parsed.blackElo, parsed.result, "", System.currentTimeMillis(), color, pgn)
         replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState(info = info, tree = tree, orientation = color ?: PieceColor.WHITE)
         goTo(tree, id, quiet = true)
@@ -167,6 +237,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
 
     /** A position reached by `ucis` from the start, as when the review screen hands one over. */
     fun openLine(info: GameInfo?, ucis: List<String>, orientation: PieceColor) {
+        fresh()
         var tree = GameTree.create()
         var id = ROOT_ID
         for (uci in ucis) {
@@ -188,6 +259,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
         val kings = (0 until 64).mapNotNull { board.getPiece(Square.fromIndex(it)) }.filter { it.type == PieceType.KING }
         if (kings.count { it.color == PieceColor.WHITE } != 1 || kings.count { it.color == PieceColor.BLACK } != 1) return false
         val tree = GameTree.create(board.toFen())
+        fresh()
         replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState(tree = tree, orientation = orientation)
         goTo(tree, ROOT_ID, quiet = true)
         return true
@@ -220,6 +292,7 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun reset() {
+        fresh()
         replyJob?.cancel(); lineJob?.cancel(); _state.value = AnalysisUiState()
         goTo(_state.value.tree, ROOT_ID, quiet = true)
     }
@@ -502,6 +575,10 @@ class AnalysisViewModel(application: Application) : AndroidViewModel(application
         const val LINES = 2
         /** How long the engine thinks over its reply to your move. */
         const val REPLY_MS = 500L
+        /** How long the board has to stay still before it is saved. */
+        const val SAVE_AFTER_MS = 1000L
+        private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private fun newSessionId() = "a-" + System.currentTimeMillis() + "-" + (0..9999).random()
     }
 
     fun flip() {

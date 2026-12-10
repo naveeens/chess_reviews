@@ -45,6 +45,17 @@ fun MainScreen(settings: AppSettings) {
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     val c = Palette.colors
 
+    // An analysis board that was open when the app was cleared away opens again (its moves come back with it); back closes it for good.
+    var openKnown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (wrklabs.chess.Graph.recentAnalyses.wasOpen()) analysisOpen = true; openKnown = true }
+    LaunchedEffect(analysisOpen, openKnown) { if (openKnown) wrklabs.chess.Graph.recentAnalyses.setOpen(analysisOpen) }
+    // Going to the background saves the board at once: the app may not come back.
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) analysis.saveNow() }
+        lifecycle.addObserver(watch)
+        onDispose { lifecycle.removeObserver(watch) }
+    }
     // Only one screen drives the engine at a time: the analysis board steps aside while a review is open.
     LaunchedEffect(analysisOpen, reviewOpen) { analysis.setActive(analysisOpen && !reviewOpen) }
     val closeReview = {

@@ -43,6 +43,9 @@ object Graph {
         private set
     lateinit var pro: ProAccess
         private set
+    /** The last analysis boards, so one cleared away with the app comes back. */
+    lateinit var recentAnalyses: wrklabs.chess.db.RecentAnalyses
+        private set
     /** Reviews games one after another, on the app's engine, while no screen needs it. */
     lateinit var batch: wrklabs.chess.review.BatchReviewer
         private set
@@ -66,6 +69,7 @@ object Graph {
         scanner = wrklabs.chess.scan.BoardScanner(app)
         play = wrklabs.chess.play.PlayStore(kv, imported)
         pro = ProAccess(app)
+        recentAnalyses = wrklabs.chess.db.RecentAnalyses(kv)
         batch = wrklabs.chess.review.BatchReviewer(games, kv, { settings.value }, { pro.owned.value }, { reviews })
         billing = BillingManager(app, CoroutineScope(SupervisorJob() + Dispatchers.Main)) { pro.set(it) }.also { it.startConnection() }
         wrklabs.chess.sound.SoundPlayer.init(app)

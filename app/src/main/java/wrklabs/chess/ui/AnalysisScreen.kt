@@ -54,6 +54,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
     var commenting by remember { mutableStateOf(false) }
     var loadFen by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf(false) }
+    var recentOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     LaunchedEffect(settings.analysisEngine, settings.threatArrows, settings.moveFeedback) { vm.restartEngine() }
     LaunchedEffect(settings.showHumanMoves) { vm.loadHuman() }
@@ -82,7 +83,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
                     info?.let { Text("${it.white} vs ${it.black}", style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
-            val footer = @Composable { AnalysisToolbar(vm, onOptions = { options = true }, onLoadPgn = { loadPgn = true }, onLoadFen = { loadFen = true }, onCopyFen = { copyText(context, "FEN", vm.fen()) }, onCopyPgn = { copyText(context, "PGN", vm.pgn()) }, onSaveLesson = { saveLesson = true }, onComment = { commenting = true }, onEdit = { onEdit(vm.fen()) }, canPlay = board.legalMoves().isNotEmpty(), onPlay = { wrklabs.chess.play.PlayLaunch.request.value = wrklabs.chess.play.PlayRequest(vm.fen(), null, null, "A position from the analysis board") }) }
+            val footer = @Composable { AnalysisToolbar(vm, onOptions = { options = true }, onLoadPgn = { loadPgn = true }, onLoadFen = { loadFen = true }, onCopyFen = { copyText(context, "FEN", vm.fen()) }, onCopyPgn = { copyText(context, "PGN", vm.pgn()) }, onSaveLesson = { saveLesson = true }, onComment = { commenting = true }, onEdit = { onEdit(vm.fen()) }, canPlay = board.legalMoves().isNotEmpty(), onPlay = { wrklabs.chess.play.PlayLaunch.request.value = wrklabs.chess.play.PlayRequest(vm.fen(), null, null, "A position from the analysis board") }, onRecent = { vm.loadRecent(); recentOpen = true }) }
             // The board and what goes with it scroll on a phone too short for them; the toolbar stays. On a wide screen they go beside the board.
             BoardPanes(footer = footer, chrome = SEATS_CHROME, board = { boardModifier ->
             BoardWithSeats(seat(topColor), seat(bottomColor), if (showBar) EvalBar(s.score, s.orientation) else null) {
@@ -132,6 +133,7 @@ fun AnalysisScreen(vm: AnalysisViewModel, settings: AppSettings, onBack: () -> U
     if (loadFen) LoadFenDialog(onDismiss = { loadFen = false }, onLoad = { text -> vm.openFen(text).also { if (it) loadFen = false } })
     if (commenting) CommentDialog(s.currentNode.comment.orEmpty(), s.currentNodeId == ROOT_ID, { commenting = false }, vm::setComment)
     if (saveLesson) LineDialog(vm.pgn(), s.orientation, { saveLesson = false }, { Toast.makeText(context, "Saved. Pick it in Play, under Opening.", Toast.LENGTH_LONG).show() })
+    if (recentOpen) RecentSheet(vm, settings, onDismiss = { recentOpen = false })
     if (loadPgn) LoadPgnDialog(onDismiss = { loadPgn = false }, onLoad = { text -> vm.openPgn(text).also { if (it) loadPgn = false } })
 }
 
@@ -341,7 +343,7 @@ private fun EngineRows(lines: List<EngineLine>, fen: String, status: wrklabs.che
 /** The bar under the board: the menu, flip, back and forward (a long press on either goes to the start or the end). */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun AnalysisToolbar(vm: AnalysisViewModel, onOptions: () -> Unit, onLoadPgn: () -> Unit, onLoadFen: () -> Unit, onCopyFen: () -> Unit, onCopyPgn: () -> Unit, onSaveLesson: () -> Unit, onComment: () -> Unit, onEdit: () -> Unit, canPlay: Boolean, onPlay: () -> Unit) {
+private fun AnalysisToolbar(vm: AnalysisViewModel, onOptions: () -> Unit, onLoadPgn: () -> Unit, onLoadFen: () -> Unit, onCopyFen: () -> Unit, onCopyPgn: () -> Unit, onSaveLesson: () -> Unit, onComment: () -> Unit, onEdit: () -> Unit, canPlay: Boolean, onPlay: () -> Unit, onRecent: () -> Unit) {
     val c = Palette.colors
     var menu by remember { mutableStateOf(false) }
     BoardToolbar {
@@ -349,6 +351,7 @@ private fun AnalysisToolbar(vm: AnalysisViewModel, onOptions: () -> Unit, onLoad
             IconTap(Icons.Default.Menu, "Menu", { menu = true }, size = 48)
             DropdownMenu(menu, { menu = false }, containerColor = c.cardHigh) {
                 DropdownMenuItem(text = { Text("Analysis options…") }, leadingIcon = { Icon(Icons.Default.Tune, null) }, onClick = { menu = false; onOptions() })
+                DropdownMenuItem(text = { Text("Recent boards…") }, leadingIcon = { Icon(Icons.Default.History, null) }, onClick = { menu = false; onRecent() })
                 DropdownMenuItem(text = { Text("Load PGN…") }, leadingIcon = { Icon(Icons.Default.UploadFile, null) }, onClick = { menu = false; onLoadPgn() })
                 DropdownMenuItem(text = { Text("Play from here") }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) }, enabled = canPlay, onClick = { menu = false; onPlay() })
                 DropdownMenuItem(text = { Text("Edit this position…") }, leadingIcon = { Icon(Icons.Default.GridOn, null) }, onClick = { menu = false; onEdit() })
@@ -362,5 +365,73 @@ private fun AnalysisToolbar(vm: AnalysisViewModel, onOptions: () -> Unit, onLoad
         IconTap(Icons.Default.SwapVert, "Flip board", vm::flip, size = 48)
         IconTap(Icons.Default.ChatBubbleOutline, "Comment", onComment, size = 48)
         StepButtons(vm::previous, vm::next, vm::first, vm::last)
+    }
+}
+
+/** The boards analysed lately: tap one to go back to it as it was left. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecentSheet(vm: AnalysisViewModel, settings: AppSettings, onDismiss: () -> Unit) {
+    val c = Palette.colors
+    val saved by vm.saved.collectAsState()
+    val now = remember { System.currentTimeMillis() }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.cardHigh, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp)) {
+            Text("Recent boards", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+            Text("The last ${wrklabs.chess.db.RecentAnalyses.MAX} boards you analysed, kept as you left them.", style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+            if (saved.isEmpty()) Text("Nothing else yet.", style = MaterialTheme.typography.bodyMedium, color = c.muted, modifier = Modifier.padding(4.dp))
+            saved.forEach { a ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { vm.openSaved(a); onDismiss() }.padding(horizontal = 4.dp, vertical = 8.dp).testTag("recent-board"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val board = remember(a.fen) { wrklabs.chess.model.ChessBoard.fromFen(a.fen) }
+                    ChessboardView(
+                        board = board, colors = settings.boardTheme.colors(), modifier = Modifier.size(64.dp),
+                        orientation = if (a.whiteBelow) PieceColor.WHITE else PieceColor.BLACK,
+                        coordinates = false, highlightLastMove = false, showLegalMoves = false, interactive = false,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(recentTitle(a), style = MaterialTheme.typography.titleSmall, color = c.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(listOf(recentMove(a), agoText(now - a.savedAt)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1)
+                    }
+                    IconTap(Icons.Default.Close, "Forget this board", { vm.forget(a.id) }, size = 40)
+                }
+            }
+        }
+    }
+}
+
+/** "Hikaru – Magnus", or what kind of board it was. */
+private fun recentTitle(a: wrklabs.chess.db.SavedAnalysis): String = when {
+    !a.white.isNullOrBlank() || !a.black.isNullOrBlank() -> "${a.white.orEmpty().ifBlank { "White" }} – ${a.black.orEmpty().ifBlank { "Black" }}"
+    a.tree.nodes[ROOT_ID]?.fen != wrklabs.chess.model.ChessBoard.DEFAULT_FEN -> "A set-up position"
+    else -> openingMoves(a).ifEmpty { "From the start" }
+}
+
+/** The first moves on the way to the move on show: "1. e4 c5 2. Nf3…". */
+private fun openingMoves(a: wrklabs.chess.db.SavedAnalysis): String {
+    val path = pathTo(a.tree, a.at).asReversed().mapNotNull { a.tree.nodes[it] }.filter { it.san != null }
+    val shown = path.take(6).joinToString(" ") { n -> if (n.ply % 2 == 1) "${(n.ply + 1) / 2}. ${n.san}" else n.san!! }
+    return if (path.size > 6) "$shown…" else shown
+}
+
+/** The move on show, "12. Nf3" or "12… Nf6", or "Start". */
+private fun recentMove(a: wrklabs.chess.db.SavedAnalysis): String {
+    val n = a.tree.nodes[a.at] ?: return "Start"
+    val san = n.san ?: return "Start"
+    val number = (n.ply + 1) / 2
+    return if (n.ply % 2 == 1) "$number. $san" else "$number… $san"
+}
+
+/** "just now", "5 min ago", "3 h ago", "2 days ago". */
+internal fun agoText(ms: Long): String {
+    val min = ms / 60_000
+    return when {
+        min < 1 -> "just now"
+        min < 60 -> "$min min ago"
+        min < 60 * 24 -> "${min / 60} h ago"
+        else -> "${min / (60 * 24)} day${if (min / (60 * 24) == 1L) "" else "s"} ago"
     }
 }
