@@ -125,7 +125,7 @@ object OnlineFetcher {
     /** Your standard games, newest first, read as they stream in; `sinceMs` limits it to newer ones. */
     suspend fun fetchLichessGames(username: String, sinceMs: Long = 0, onBatch: (List<ImportedGame>) -> Unit = {}): List<ImportedGame> = withContext(Dispatchers.IO) {
         val user = username.trim()
-        val url = "https://lichess.org/api/games/user/$user?pgnInJson=true&clocks=false&opening=false" + if (sinceMs > 0) "&since=${sinceMs + 1}" else ""
+        val url = "https://lichess.org/api/games/user/$user?pgnInJson=true&clocks=true&opening=true" + if (sinceMs > 0) "&since=${sinceMs + 1}" else ""
         val out = mutableListOf<ImportedGame>()
         val pending = mutableListOf<ImportedGame>()
         stream(url, "Lichess", mapOf("Accept" to "application/x-ndjson")) { line ->

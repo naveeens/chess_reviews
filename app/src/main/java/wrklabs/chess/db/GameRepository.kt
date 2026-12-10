@@ -111,6 +111,31 @@ class GameRepository(private val dbHelper: AppDatabaseHelper) {
         Pair(foundGame, moves)
     }
 
+    /** Corrects what was worked out about a saved review's moves (their phase, piece and clocks) without touching the grades. */
+    suspend fun updateFacts(key: String, base: Int?, inc: Int?, timeout: Int, moves: List<MoveFacts>) = withContext(Dispatchers.IO) {
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.update("game", ContentValues().apply { put("base", base); put("inc", inc); put("timeout", timeout) }, "key = ?", arrayOf(key))
+            for (m in moves) {
+                val values = ContentValues().apply { put("phase", m.phase); put("piece", m.piece); put("clock", m.clock); put("spent", m.spent) }
+                db.update("move", values, "game_key = ? AND i = ?", arrayOf(key, m.i.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Every saved move, by game: for Insights, which looks at all reviewed games at once. */
+    suspend fun getAllMoves(): Map<String, List<MoveRecord>> = withContext(Dispatchers.IO) {
+        val out = HashMap<String, MutableList<MoveRecord>>()
+        dbHelper.readableDatabase.query("move", null, null, null, null, null, "game_key, i").use { c ->
+            while (c.moveToNext()) readMoveRecord(c).let { out.getOrPut(it.gameKey) { mutableListOf() } += it }
+        }
+        out
+    }
+
     suspend fun deleteGame(key: String) = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
         db.delete("game", "key = ?", arrayOf(key))

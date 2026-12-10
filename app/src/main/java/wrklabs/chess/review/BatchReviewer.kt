@@ -34,6 +34,10 @@ data class BatchItem(
     val auto: Boolean = false,
 )
 
+/** The games of the last batch to finish, for Insights to show on their own. */
+@Serializable
+data class LastBatch(val keys: List<String>, val finishedAt: Long)
+
 data class BatchState(
     /** The whole batch, in order: those before [done] are finished. */
     val items: List<BatchItem> = emptyList(),
@@ -106,6 +110,10 @@ class BatchReviewer(
                 run()
             }
         }
+        // Once: reviews saved before the phase and clocks were worked out get them now.
+        scope.launch {
+            if (kv.get(FACTS) == null) runCatching { service().backfillFacts() }.onSuccess { kv.set(FACTS, "1") }
+        }
     }
 
     /** Adds games to the batch (a new batch if none is going) and starts it unless it is paused. Games already in it are left out. */
@@ -147,11 +155,14 @@ class BatchReviewer(
         if (!held) run()
     }
 
-    /** Drops what is left. What was reviewed stays reviewed. */
+    /** Drops what is left. What was reviewed stays reviewed, and counts as the last batch. */
     fun cancel() {
         job?.cancel()
         val s = _state.value
-        scope.launch { kv.remove(PENDING) }
+        scope.launch {
+            kv.remove(PENDING)
+            if (s.reviewed.isNotEmpty() && !s.quiet) saveLast(s.reviewed)
+        }
         _state.value = if (s.reviewed.isEmpty() || s.quiet) BatchState(held = s.held)
         else s.copy(items = s.items.take(s.done), finishedAt = System.currentTimeMillis(), paused = false, progress = 0f, limitUntil = null)
     }
@@ -183,6 +194,7 @@ class BatchReviewer(
             kv.remove(PENDING)
             // Games against Maia reviewed by themselves say so where they were played; the notice is for batches.
             if (s.quiet) { _state.value = BatchState(held = s.held); return@launch }
+            if (s.reviewed.isNotEmpty()) saveLast(s.reviewed)
             _state.update { it.copy(finishedAt = System.currentTimeMillis()) }
         }
     }
@@ -228,20 +240,18 @@ class BatchReviewer(
         }
     }
 
+    private suspend fun saveLast(keys: List<String>) =
+        kv.set(LAST, json.encodeToString(LastBatch.serializer(), LastBatch(keys, System.currentTimeMillis())))
+
+    /** The last batch to finish, or null if there hasn't been one. */
+    suspend fun lastBatch(): LastBatch? = kv.get(LAST)?.let { runCatching { json.decodeFromString(LastBatch.serializer(), it) }.getOrNull() }
+
     companion object {
         const val PENDING = "batch.pending"
+        const val LAST = "batch.last"
+        const val FACTS = "games.facts.v1"
 
-        /** The start and the game's moves, as a review goes through them: from a set-up position when the PGN says so. */
-        fun mainlineOf(pgn: String): List<MoveNode> {
-            val parsed = PgnParser.parse(pgn)
-            var tree = GameTree.create(parsed.headers["FEN"]?.takeIf { parsed.headers["SetUp"] == "1" } ?: ChessBoard.DEFAULT_FEN)
-            var id = ROOT_ID
-            for (san in parsed.moves) {
-                val (t, n) = tree.addMoveBySan(id, san) ?: break
-                tree = t
-                id = n
-            }
-            return listOf(tree.nodes.getValue(ROOT_ID)) + tree.getMainLine()
-        }
+        /** The start and the game's moves, with their clocks, as a review goes through them: from a set-up position when the PGN says so. */
+        fun mainlineOf(pgn: String): List<MoveNode> = wrklabs.chess.review.mainlineOf(gameTree(pgn))
     }
 }

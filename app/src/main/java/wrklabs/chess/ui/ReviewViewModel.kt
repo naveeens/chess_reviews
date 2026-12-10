@@ -255,15 +255,8 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
         evalCache.clear()
         val color = if (game.black.equals(me, true)) PieceColor.BLACK else if (game.white.equals(me, true)) PieceColor.WHITE else null
         val info = GameInfo(game.key, game.source, game.white, game.black, game.whiteRating, game.blackRating, game.result, game.timeClass, game.date, color, game.pgn)
-        val parsed = PgnParser.parse(game.pgn)
-        // A game played from a set-up position says where it started.
-        var tree = GameTree.create(parsed.headers["FEN"]?.takeIf { parsed.headers["SetUp"] == "1" } ?: wrklabs.chess.model.ChessBoard.DEFAULT_FEN)
-        var id = ROOT_ID
-        for (san in parsed.moves) {
-            val (t, n) = tree.addMoveBySan(id, san) ?: break
-            tree = t
-            id = n
-        }
+        // From a set-up position when the PGN says so, with the clock after each move.
+        val tree = wrklabs.chess.review.gameTree(game.pgn)
         val mainline = tree.getMainLine()
         _state.value = ReviewUiState(info = info, tree = tree, mainline = mainline, gameIds = mainline.map { it.id }.toSet() + ROOT_ID, orientation = color ?: PieceColor.WHITE)
         goTo(ROOT_ID, quiet = true)
@@ -493,6 +486,11 @@ class ReviewViewModel(application: Application) : AndroidViewModel(application) 
     fun last() {
         val s = _state.value
         goTo(s.mainline.lastOrNull()?.id ?: return)
+    }
+
+    /** To the game's move [index] (1 for the first move), as Insights names a moment. */
+    fun seekToMove(index: Int) {
+        _state.value.mainline.getOrNull(index - 1)?.let { goTo(it.id) }
     }
 
     /** From the graph: the tab stays where it is. */

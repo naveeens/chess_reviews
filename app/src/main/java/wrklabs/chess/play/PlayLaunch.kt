@@ -23,4 +23,6 @@ object PlayLaunch {
 /** A drill to open on the home page, from elsewhere (a finished batch review opens Your mistakes). */
 object DrillLaunch {
     val request = MutableStateFlow<wrklabs.chess.ui.Drill?>(null)
+    /** A set of your mistakes to practise (its name and the moves' ids, "gameKey#i"), from Insights. */
+    val practise = MutableStateFlow<Pair<String, List<String>>?>(null)
 }

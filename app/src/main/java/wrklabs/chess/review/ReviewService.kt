@@ -137,9 +137,38 @@ class ReviewService(
             .also { synchronized(looked) { looked[fen] = depth to it } }
     }
 
+    /**
+     * Fills in the phase, piece and clocks of reviews saved before they were worked out (every move was "middlegame",
+     * castling a pawn move, no clocks). Works from each game's PGN, without the engine. Returns how many games it updated.
+     */
+    suspend fun backfillFacts(): Int = withContext(Dispatchers.Default) {
+        val book = openings()
+        var n = 0
+        for (game in games.getAllGames()) {
+            val pgn = game.pgn ?: continue
+            val (_, moves) = games.getGameWithMoves(game.key) ?: continue
+            if (moves.isEmpty()) continue
+            val line = mainlineOf(gameTree(pgn))
+            val headers = wrklabs.chess.importer.PgnParser.parse(pgn).headers
+            val tc = parseTimeControl(headers["TimeControl"])
+            val spent = timeSpent(line, tc?.first, tc?.second ?: 0)
+            val facts = moves.mapNotNull { m ->
+                val node = line.getOrNull(m.i) ?: return@mapNotNull null
+                val before = line[m.i - 1]
+                wrklabs.chess.db.MoveFacts(m.i, phaseOf(before.fen, book.isBook(before.fen)).key, pieceOf(node.san), node.clock, spent.getOrNull(m.i))
+            }
+            games.updateFacts(game.key, tc?.first, tc?.second, if (endedOnTime(headers["Termination"])) 1 else 0, facts)
+            n++
+        }
+        n
+    }
+
     private suspend fun save(info: GameInfo, mainline: List<MoveNode>, report: GameReport, book: OpeningsBook) {
         val mine = info.myColor ?: PieceColor.WHITE
         val opening = book.openingOf(mainline)
+        val headers = info.pgn?.let { wrklabs.chess.importer.PgnParser.parse(it).headers }.orEmpty()
+        val tc = parseTimeControl(headers["TimeControl"])
+        val spent = timeSpent(mainline, tc?.first, tc?.second ?: 0)
         val record = GameRecord(
             key = info.key,
             rules = VERSION,
@@ -156,6 +185,9 @@ class ReviewService(
             accuracy = report.accuracy[mine],
             openingEco = opening?.eco,
             openingName = opening?.name,
+            base = tc?.first,
+            inc = tc?.second,
+            timeout = if (endedOnTime(headers["Termination"])) 1 else 0,
             bookPlies = mainline.takeWhile { book.isBook(it.fen) }.size,
             plies = mainline.size - 1,
             pgn = info.pgn,
@@ -167,7 +199,10 @@ class ReviewService(
             rows += MoveRecord(
                 gameKey = info.key, i = i, cls = review.cls.name,
                 winBefore = review.winBefore, winAfter = review.winAfter,
-                phase = "middlegame", piece = node.san?.firstOrNull()?.takeIf { it.isUpperCase() }?.toString() ?: "P",
+                // The phase of the position the move was made in; castling is a king move.
+                phase = phaseOf(mainline[i - 1].fen, inBook = book.isBook(mainline[i - 1].fen)).key,
+                piece = pieceOf(node.san),
+                clock = node.clock, spent = spent.getOrNull(i),
                 uci = node.uci, san = node.san, fen = mainline[i - 1].fen,
                 best = review.bestMove, bestSan = review.bestMove?.let { sanOf(mainline[i - 1].fen, it) },
             )
@@ -178,9 +213,13 @@ class ReviewService(
 
     companion object {
         private const val LOOKED_MAX = 400
+
         private val _saved = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 64)
         /** The key of every game whose review is saved, from any review: one opened on its own or the batch's. */
         val saved: kotlinx.coroutines.flow.SharedFlow<String> = _saved
+
+        /** The piece a move in SAN moves, as its letter: "P" for a pawn, "K" for castling. */
+        fun pieceOf(san: String?): String = san?.firstOrNull()?.let { if (it == 'O') 'K' else it }?.takeIf { it.isUpperCase() }?.toString() ?: "P"
         /** Reviews saved under an older value are made again, so a change to the grading reaches games already reviewed. */
         const val VERSION = MoveClassifier.RULES_VERSION
 

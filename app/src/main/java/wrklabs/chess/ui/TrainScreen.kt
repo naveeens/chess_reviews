@@ -43,7 +43,7 @@ import wrklabs.chess.ui.theme.Display
 import wrklabs.chess.ui.theme.Palette
 
 @Composable
-fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSettings, games: GamesViewModel, onOpenGames: () -> Unit, onOpenSettings: () -> Unit, onDrillOpen: (Boolean) -> Unit = {}, onOpenAnalysis: () -> Unit = {}, onOpenEditor: () -> Unit = {}, onOpenPicture: () -> Unit = {}, onReviewGame: (wrklabs.chess.importer.ImportedGame, String) -> Unit = { _, _ -> }) {
+fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSettings, games: GamesViewModel, onOpenGames: () -> Unit, onOpenSettings: () -> Unit, onDrillOpen: (Boolean) -> Unit = {}, onOpenAnalysis: () -> Unit = {}, onOpenEditor: () -> Unit = {}, onOpenPicture: () -> Unit = {}, onOpenInsights: () -> Unit = {}, onReviewGame: (wrklabs.chess.importer.ImportedGame, String) -> Unit = { _, _ -> }) {
     val state by vm.trainState.collectAsState()
     val summary by vm.summary.collectAsState()
     val c = Palette.colors
@@ -70,6 +70,15 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
     LaunchedEffect(playRequest) { if (playRequest != null) drill = Drill.Play }
     val drillRequest by wrklabs.chess.play.DrillLaunch.request.collectAsState()
     LaunchedEffect(drillRequest) { drillRequest?.let { drill = it; wrklabs.chess.play.DrillLaunch.request.value = null } }
+    // A set of positions sent from Insights: practised in Your mistakes, after the home page has read its counts.
+    val practiseRequest by wrklabs.chess.play.DrillLaunch.practise.collectAsState()
+    LaunchedEffect(practiseRequest) {
+        practiseRequest?.let { (name, ids) ->
+            wrklabs.chess.play.DrillLaunch.practise.value = null
+            vm.practise(name, ids)
+            drill = Drill.Mistakes
+        }
+    }
     // A drill takes the whole screen; the tab bar comes back with the hub.
     LaunchedEffect(drill != null) { onDrillOpen(drill != null) }
     // The batch review waits while a drill grades on the engine.
@@ -90,7 +99,7 @@ fun TrainScreen(vm: TrainViewModel, puzzles: PuzzleViewModel, settings: AppSetti
                     onDrill = { drill = it },
                     onPractise = { d, n -> if (d == Drill.Mistakes) vm.practiseNext(n) else puzzles.practiseNext(n); drill = d },
                     onReview = { onReviewGame(it.game, it.me) }, onAllGames = onOpenGames, onSettings = onOpenSettings,
-                    onAnalysis = onOpenAnalysis, onEditor = onOpenEditor, onPicture = onOpenPicture,
+                    onAnalysis = onOpenAnalysis, onEditor = onOpenEditor, onPicture = onOpenPicture, onInsights = onOpenInsights,
                 ),
             )
             return@Column

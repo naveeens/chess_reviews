@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import wrklabs.chess.settings.AppSettings
 import wrklabs.chess.ui.theme.Palette
 
@@ -24,7 +25,7 @@ import wrklabs.chess.ui.theme.Palette
 private const val EMPTY_BOARD = "8/8/8/8/8/8/8/8 w - - 0 1"
 
 /** The pages under the home page; the drills open over it from [TrainScreen]. */
-enum class Page { HOME, GAMES, SETTINGS }
+enum class Page { HOME, GAMES, SETTINGS, INSIGHTS }
 
 @Composable
 fun MainScreen(settings: AppSettings) {
@@ -35,6 +36,7 @@ fun MainScreen(settings: AppSettings) {
     val train: TrainViewModel = viewModel()
     val puzzles: PuzzleViewModel = viewModel()
     val review: ReviewViewModel = viewModel()
+    val insights: wrklabs.chess.insights.InsightsViewModel = viewModel()
     var reviewOpen by remember { mutableStateOf(false) }
     // The board editor, over the pages, with the position it started from.
     var editorFen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -69,6 +71,23 @@ fun MainScreen(settings: AppSettings) {
     LaunchedEffect(Unit) {
         wrklabs.chess.play.PlayLaunch.request.collect { if (it != null) { if (reviewOpen) closeReview(); editorFen = null; analysisOpen = false; page = Page.HOME } }
     }
+    /** Opens a reviewed game from Insights, at one of its moves if [index] says which. */
+    val scope = rememberCoroutineScope()
+    fun openReviewed(key: String, index: Int?) = scope.launch {
+        val listed = games.state.value.items.firstOrNull { it.game.key == key }
+        val (game, me) = listed?.let { it.game to it.me } ?: run {
+            // A game no longer in the list (its account was removed) still has its PGN with the review.
+            val r = wrklabs.chess.Graph.games.getGameWithMoves(key)?.first ?: return@launch
+            val white = r.color == "white"
+            wrklabs.chess.importer.ImportedGame(
+                r.key, r.source, if (white) r.me else r.opponent, if (white) r.opponent else r.me,
+                if (white) r.rating else r.oppRating, if (white) r.oppRating else r.rating, r.result ?: "*", r.timeClass, r.pgn ?: return@launch, r.endedAt,
+            ) to r.me
+        }
+        review.open(game, me)
+        reviewOpen = true
+        if (index != null) { review.seekToMove(index); review.showBoard() }
+    }
     // On the board, back goes to the summary; on the summary, back leaves the review.
     BackHandler(enabled = reviewOpen) { if (review.state.value.showBoard) review.showSummary() else closeReview() }
 
@@ -88,6 +107,7 @@ fun MainScreen(settings: AppSettings) {
                     onOpenAnalysis = { analysisOpen = true },
                     onOpenEditor = { editorForPicture = false; editorFen = wrklabs.chess.model.ChessBoard.DEFAULT_FEN },
                     onOpenPicture = { editorForPicture = true; editorFen = EMPTY_BOARD },
+                    onOpenInsights = { page = Page.INSIGHTS },
                     onReviewGame = { game, me -> review.open(game, me); reviewOpen = true },
                 )
                 Page.GAMES -> ReadableWidth { GamesScreen(
@@ -102,6 +122,16 @@ fun MainScreen(settings: AppSettings) {
                     onMistakes = { wrklabs.chess.play.DrillLaunch.request.value = Drill.Mistakes; page = Page.HOME },
                 ) }
                 Page.SETTINGS -> ReadableWidth { SettingsScreen(settings, onBack = { page = Page.HOME }) }
+                Page.INSIGHTS -> wrklabs.chess.insights.InsightsScreen(
+                    insights, games.state.collectAsState().value.items,
+                    onBack = { page = Page.HOME },
+                    onOpenMoment = { key, index -> openReviewed(key, index) },
+                    // A phone reviews the newest few at a time: a long batch costs battery.
+                    onReviewRest = { rest ->
+                        wrklabs.chess.Graph.batch.add(rest.filter { it.played }.take(wrklabs.chess.insights.REVIEW_REST_MAX).map { wrklabs.chess.review.BatchItem(it.game, it.me) })
+                    },
+                    onPractise = { name, ids -> wrklabs.chess.play.DrillLaunch.practise.value = name to ids; page = Page.HOME },
+                )
             }
             }
         }

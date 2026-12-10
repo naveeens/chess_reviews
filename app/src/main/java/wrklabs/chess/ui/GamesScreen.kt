@@ -166,7 +166,7 @@ private fun FilterRow(q: GameQuery, vm: GamesViewModel) {
 }
 
 @Composable
-private fun <T> FilterChipMenu(label: String, options: List<T>, selected: T?, name: (T) -> String, onSelect: (T?) -> Unit) {
+internal fun <T> FilterChipMenu(label: String, options: List<T>, selected: T?, name: (T) -> String, onSelect: (T?) -> Unit) {
     val c = Palette.colors
     var open by remember { mutableStateOf(false) }
     Box {

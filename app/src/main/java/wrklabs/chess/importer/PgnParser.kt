@@ -3,7 +3,9 @@ package wrklabs.chess.importer
 data class ParsedPgn(
     val headers: Map<String, String>,
     val moves: List<String>,
-    val rawPgn: String
+    val rawPgn: String,
+    /** The clock after each move, in seconds, from `[%clk 0:03:07.4]` comments: null where the PGN has none. Same length as [moves]. */
+    val clocks: List<Double?> = emptyList(),
 ) {
     val white: String get() = headers["White"] ?: "White"
     val black: String get() = headers["Black"] ?: "Black"
@@ -54,6 +56,8 @@ object PgnParser {
 
         // Clean move text: strip comments {...}, strip variations (...), strip annotations like $1, $2
         var rawMoves = moveTextBuilder.toString()
+        // A clock comment becomes a token of its own, so it stays with its move once the comments are stripped.
+        rawMoves = rawMoves.replace(Regex("\\{[^}]*\\[%clk\\s+([0-9:.]+)\\][^}]*\\}")) { " \u00a7clk=${it.groupValues[1]} " }
         // Strip comments {...}
         rawMoves = rawMoves.replace(Regex("\\{[^}]*\\}"), "")
         // Strip variations (...)
@@ -63,7 +67,12 @@ object PgnParser {
 
         // Split tokens
         val tokens = rawMoves.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val clocks = mutableListOf<Double?>()
         for (token in tokens) {
+            if (token.startsWith("\u00a7clk=")) {
+                if (clocks.isNotEmpty()) clocks[clocks.size - 1] = parseClock(token.substringAfter('='))
+                continue
+            }
             // Skip move numbers like "1.", "12...", "1..."
             if (token.matches(Regex("\\d+\\.+"))) continue
             if (token == "1-0" || token == "0-1" || token == "1/2-1/2" || token == "*") {
@@ -78,8 +87,18 @@ object PgnParser {
             // Anything that cannot start a move (an evaluation like "+-" or "=") is left out too.
             if (!clean.matches(Regex("^[a-hNBRQKO].*"))) continue
             moveSanList.add(clean)
+            clocks.add(null)
         }
 
-        return ParsedPgn(headers = headers, moves = moveSanList, rawPgn = pgnText.trim())
+        return ParsedPgn(headers = headers, moves = moveSanList, rawPgn = pgnText.trim(), clocks = clocks)
+    }
+
+    /** "0:03:07.4", "3:07" or "7.4" as seconds. */
+    fun parseClock(text: String): Double? {
+        val parts = text.split(':')
+        if (parts.isEmpty() || parts.size > 3) return null
+        var total = 0.0
+        for (p in parts) total = total * 60 + (p.toDoubleOrNull() ?: return null)
+        return total
     }
 }

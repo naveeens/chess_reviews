@@ -54,6 +54,7 @@ class HomeActions(
     val onAnalysis: () -> Unit,
     val onEditor: () -> Unit,
     val onPicture: () -> Unit,
+    val onInsights: () -> Unit = {},
 )
 
 /**
@@ -92,6 +93,7 @@ fun HomeScreen(
                             PuzzlesCard(puzzles, settings.practiseLength, actions, Modifier.weight(1f).fillMaxHeight())
                         }
                         GamesSection(recent.take(3), settings, state, games::refresh, actions)
+                        InsightsCard(state.items, actions)
                         DrillsCard(actions)
                         ToolsRow(actions, gap)
                     }
@@ -99,6 +101,7 @@ fun HomeScreen(
                     Row(Modifier.widthIn(max = 1280.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
                             GamesSection(recent.take(5), settings, state, games::refresh, actions)
+                            InsightsCard(state.items, actions)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
                             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -242,6 +245,27 @@ private fun BoardCard(actions: HomeActions, modifier: Modifier) {
             Spacer(Modifier.height(4.dp))
             Text("Board", style = MaterialTheme.typography.labelMedium, color = c.text)
         }
+    }
+}
+
+/** The way to Insights, with your accuracy over the last 30 days to say what is there. Not shown before there are games. */
+@Composable
+private fun InsightsCard(items: List<GameItem>, actions: HomeActions) {
+    if (items.isEmpty()) return
+    val c = Palette.colors
+    val line = remember(items) {
+        val since = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+        val recent = items.filter { it.game.date >= since }.mapNotNull { it.accuracy }
+        when {
+            recent.isNotEmpty() -> "Accuracy %.1f over the last 30 days, in %d reviewed %s.".format(recent.average(), recent.size, if (recent.size == 1) "game" else "games")
+            items.any { it.reviewed } -> "Where your points go: by phase, piece, clock and opening."
+            else -> "Review a few games to see where your points go."
+        }
+    }
+    Tile(Modifier.fillMaxWidth().testTag("home-insights"), onClick = actions.onInsights) {
+        CardTitle("Insights", c.text)
+        Spacer(Modifier.height(4.dp))
+        Text(line, style = MaterialTheme.typography.bodySmall, color = c.muted)
     }
 }
 

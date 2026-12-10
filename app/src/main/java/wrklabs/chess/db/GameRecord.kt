@@ -59,3 +59,6 @@ data class CardRecord(
     val last: Long? = null,
     val added: Long = System.currentTimeMillis()
 )
+
+/** The facts about a saved move that don't depend on the engine. */
+data class MoveFacts(val i: Int, val phase: String, val piece: String, val clock: Double?, val spent: Double?)
