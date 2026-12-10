@@ -150,6 +150,16 @@ fun SettingsScreen(settings: AppSettings, onBack: (() -> Unit)? = null) {
                     Text("›", style = MaterialTheme.typography.titleLarge, color = c.muted)
                 }
                 Row(
+                    Modifier.fillMaxWidth().bleed(12.dp).clip(RoundedCornerShape(12.dp)).clickable { uri.openUri("https://github.com/naveeens/chess_reviews_desktop") }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Also on the Linux desktop", style = MaterialTheme.typography.bodyLarge, color = c.text)
+                        Text("github.com/naveeens/chess_reviews_desktop", style = MaterialTheme.typography.bodySmall, color = c.brand)
+                    }
+                    Text("›", style = MaterialTheme.typography.titleLarge, color = c.muted)
+                }
+                Row(
                     Modifier.fillMaxWidth().bleed(12.dp).clip(RoundedCornerShape(12.dp)).clickable { licences = true }.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

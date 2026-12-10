@@ -2,6 +2,11 @@
 
 An Android chess app (Kotlin, Jetpack Compose): games from Chess.com and Lichess, Stockfish-powered review and analysis, and training from your own mistakes. Published on Google Play by WRK Labs.
 
+## Desktop
+
+There is a Linux desktop build of the same code (Compose Desktop), with a desktop layout and keyboard shortcuts:
+[naveeens/chess_reviews_desktop](https://github.com/naveeens/chess_reviews_desktop).
+
 ## Building
 
 - `./gradlew assembleDebug`
